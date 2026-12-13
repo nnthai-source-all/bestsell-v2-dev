@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Moda Chic, mẫu cửa hàng thời trang của Bestsell.">
+<title>Moda Chic · Cửa hàng thời trang mẫu</title>
+<link rel="stylesheet" href="fashion.css">
+<script src="fashion.js" defer></script>
+</head>
+<body>
+<header class="site-header">
+    <div class="wrap header-row">
+        <a class="logo" href="./index.html">moda chic<span>.</span></a>
+        <nav aria-label="Điều hướng cửa hàng"><a href="#category-title">Danh mục</a><a href="#collection">Bộ sưu tập</a><a href="#lookbook">Lookbook</a></nav>
+        <button class="bag-button" type="button" id="open-cart">Giỏ hàng <span id="cart-count">0</span></button>
+    </div>
+</header>
+<main class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+            <p class="eyebrow">Bộ sưu tập hằng ngày</p>
+            <h1 id="hero-title">Mặc nhẹ.<br>Dáng đẹp.</h1>
+            <p>Linen thoáng, phom dáng rộng và những tông màu dễ phối từ sáng đến tối.</p>
+            <a class="primary" href="#collection">Khám phá bộ sưu tập <span aria-hidden="true">↗</span></a>
+        </div>
+        <img class="hero-photo" src="campaign.webp" alt="Áo sơ mi linen trắng ngà phối cùng quần ống rộng" fetchpriority="high">
+    </section>
+    <section class="category-section" aria-labelledby="category-title">
+        <div class="section-intro">
+            <h2 id="category-title">Mua theo danh mục</h2>
+            <a href="#collection" data-shop-category="all">Xem tất cả <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="category-grid">
+            <a href="#collection" data-shop-category="shirt">
+                <img src="linen-ink.webp" alt="" width="512" height="512">
+                <span>Áo <b aria-hidden="true">↗</b></span>
+            </a>
+            <a href="#collection" data-shop-category="pants">
+                <img src="trousers-oat.webp" alt="" width="512" height="512">
+                <span>Quần <b aria-hidden="true">↗</b></span>
+            </a>
+            <a href="#collection" data-shop-category="dress">
+                <img src="dress-ink.webp" alt="" width="512" height="512">
+                <span>Váy <b aria-hidden="true">↗</b></span>
+            </a>
+        </div>
+    </section>
+    <section id="collection" aria-labelledby="collection-title">
+        <div class="collection-head">
+            <h2 id="collection-title" tabindex="-1">Bộ sưu tập</h2>
+            <div class="filters" aria-label="Nhóm sản phẩm">
+                <button type="button" data-category="all" aria-pressed="true">Tất cả</button>
+                <button type="button" data-category="shirt" aria-pressed="false">Áo</button>
+                <button type="button" data-category="pants" aria-pressed="false">Quần</button>
+                <button type="button" data-category="dress" aria-pressed="false">Váy</button>
+            </div>
+        </div>
+        <div id="products" class="products"></div>
+    </section>
+    <section id="lookbook" class="lookbook" aria-labelledby="lookbook-title">
+        <img src="lookbook.webp" alt="Áo linen trắng ngà phối quần ống rộng xám than trên bậc đá" width="768" height="512" loading="lazy">
+        <div class="lookbook-copy">
+            <p class="eyebrow">Lookbook</p>
+            <h2 id="lookbook-title">Một set đồ, từ sáng đến tối.</h2>
+            <p>Sơ mi linen trắng ngà làm sáng tông xám than của quần ống rộng. Xắn tay áo cho buổi sáng, sơ vin nhẹ khi cần vẻ chỉn chu.</p>
+            <div class="lookbook-items">
+                <button type="button" data-look-product="linen">Sơ mi linen An <span aria-hidden="true">↗</span></button>
+                <button type="button" data-look-product="trousers">Quần ống rộng Mây <span aria-hidden="true">↗</span></button>
+            </div>
+        </div>
+    </section>
+</main>
+<footer class="wrap footer"><span class="logo">moda chic<span>.</span></span><nav aria-label="Liên kết cuối trang"><a href="#collection">Bộ sưu tập</a><a href="#lookbook">Lookbook</a><a href="../../templates.html">Giao diện Bestsell</a></nav></footer>
+<dialog id="quick-view" aria-labelledby="quick-title">
+    <form method="dialog" class="dialog-close"><button aria-label="Đóng xem nhanh">×</button></form>
+    <div class="quick-layout">
+        <img id="quick-image" alt="">
+        <div class="quick-details">
+            <h2 id="quick-title"></h2>
+            <div id="quick-price" class="price"></div>
+            <p id="quick-description"></p>
+            <fieldset><legend>Màu <span id="current-color"></span></legend><div id="quick-colors" class="swatches"></div></fieldset>
+            <fieldset><legend>Size</legend><div id="quick-sizes" class="sizes"></div></fieldset>
+            <p id="quick-status" class="muted" aria-live="polite"></p>
+            <button class="primary" type="button" id="add-to-cart" disabled>Thêm vào giỏ</button>
+        </div>
+    </div>
+</dialog>
+<dialog id="cart" aria-labelledby="cart-title">
+    <form method="dialog" class="dialog-close"><button aria-label="Đóng giỏ hàng">×</button></form>
+    <h2 id="cart-title">Giỏ hàng</h2>
+    <div id="cart-lines"></div>
+    <div class="cart-total"><span>Tạm tính</span><strong id="cart-total">0 ₫</strong></div>
+    <p class="muted">Giỏ hàng dùng để trải nghiệm mẫu. Không phát sinh đơn thật.</p>
+    <form method="dialog"><button class="primary">Tiếp tục mua sắm</button></form>
+</dialog>
+<div class="sr-only" id="announcement" role="status"></div>
+</body>
+</html>
+

@@ -7,6 +7,15 @@
 
     const FLAGSHIP_DEMOS = [
         {
+            id: 'demo-moda-chic', cat: 'ecommerce', style: 'cro',
+            industry: 'Thời trang & phụ kiện', name: 'Moda Chic',
+            palette: ['#f9f7f2', '#211e19', '#874735'],
+            img: 'demos/fashion/linen-ivory.webp',
+            href: 'demos/fashion/index.html',
+            pages: ['Bộ sưu tập', 'Xem nhanh', 'Giỏ hàng'],
+            features: 'Mặt tiền tối giản, ảnh đổi theo màu, chọn size và thử thêm vào giỏ trên điện thoại.'
+        },
+        {
             id: 'demo-hongto',
             cat: 'ecommerce',
             style: 'luxury',
@@ -181,7 +190,6 @@
         { cat: 'services', style: 'luxury', code: 'TPL-02', name: 'Aurelia Beauty &amp; Spa', img: 'assets/images/tpl_02_aurelia_spa.jpg', desc: 'Thẩm mỹ viện cao cấp, bảng liệu trình và đặt lịch hẹn theo khung giờ.' },
         { cat: 'services', style: 'minimal', code: 'TPL-04', name: 'Luxe Dental Clinic', img: 'assets/images/tpl_04_luxe_dental.jpg', desc: 'Phòng khám nha khoa, hồ sơ bác sĩ và bảng giá dịch vụ minh bạch.' },
         { cat: 'ecommerce', style: 'luxury', code: 'TPL-05', name: 'Artisan Wood Craft', img: 'assets/images/tpl_05_artisan_wood.jpg', desc: 'Nội thất gỗ tự nhiên, bộ sưu tập dự án và tư vấn thiết kế không gian.' },
-        { cat: 'ecommerce', style: 'cro', code: 'TPL-11', name: 'Moda Chic Fashion Store', img: 'assets/images/tpl_11_moda_chic.jpg', desc: 'Thời trang thiết kế với bộ lọc size/màu sắc và lookbook theo mùa.' },
         { cat: 'corporate', style: 'tech', code: 'TPL-12', name: 'EcoClean Solar Energy', img: 'assets/images/tpl_12_ecoclean_solar.jpg', desc: 'Doanh nghiệp điện mặt trời công nghiệp và khảo sát công suất lắp đặt.' },
         { cat: 'services', style: 'organic', code: 'TPL-09', name: 'Solace Cafe &amp; Roastery', img: 'assets/images/tpl_09_solace_cafe.jpg', desc: 'Quán cà phê đặc sản, thực đơn đồ uống và bán hạt rang mộc đóng gói.' }
     ];
