@@ -983,6 +983,7 @@
                 if (!st.studioPages) st.studioPages = {};
                 st.studioPages[currentPage] = restoredBlocks;
             });
+            markStudioDirty();
             try {
                 localStorage.setItem('bestsell_builder_draft_' + storeId + '_' + currentPage, JSON.stringify(restoredBlocks));
             } catch {}
@@ -1145,6 +1146,7 @@
                 if (footerIdx >= 0) list.splice(footerIdx, 0, blk);
                 else list.push(blk);
             });
+            markStudioDirty();
             selectedBlockId = blk.id;
             canvasViewMode = 'edit';
             syncCanvasViewModeButtons();
@@ -2580,6 +2582,7 @@
                 const blk = list.find(b => b.id === selectedBlockId);
                 if (blk) blk[field] = val;
             });
+            markStudioDirty();
             renderStudio();
         }
 
@@ -2593,6 +2596,7 @@
                     list.splice(next, 0, item);
                 }
             });
+            markStudioDirty();
             renderStudio();
         }
 
@@ -2608,6 +2612,7 @@
                     selectedBlockId = copy.id;
                 }
             });
+            markStudioDirty();
             renderStudio();
             window.showToast('Đã nhân bản khối giao diện.');
         }
@@ -2618,6 +2623,7 @@
             window.BestSellStore.update(st => {
                 st.studioPages[currentPage] = st.studioPages[currentPage].filter(b => b.id !== id);
             });
+            markStudioDirty();
             selectedBlockId = null;
             renderStudio();
         }
@@ -2638,6 +2644,7 @@
                     accent: tplAccent
                 });
             });
+            markStudioDirty();
             selectedBlockId = newId;
             canvasViewMode = 'edit';
             syncCanvasViewModeButtons();
@@ -2711,6 +2718,7 @@
                         blk.heading = blk.heading + ' — Ưu đãi trực tiếp hôm nay';
                     }
                 });
+                markStudioDirty();
                 renderStudio();
                 out.innerHTML = '<strong>AI Copywriter (mô phỏng):</strong> Đã làm sắc nét tiêu đề khối đang chọn theo hướng tăng chuyển đổi.';
             } else if (type === 'seo') {
@@ -2724,6 +2732,7 @@
                         blk.subtitle = '[EN Draft] Multi-language version ready for international customers.';
                     }
                 });
+                markStudioDirty();
                 renderStudio();
                 out.innerHTML = '<strong>AI Translator (mô phỏng):</strong> Đã tạo bản nháp Tiếng Anh cho khối đang chọn.';
             }
@@ -3008,6 +3017,7 @@
                     mutator(list[idx]);
                 }
             });
+            markStudioDirty();
             renderStudio();
         }
 
@@ -3688,6 +3698,7 @@
                     }
                 }
             });
+            markStudioDirty();
             if (fromInput) {
                 const blockEl = document.querySelector(`.canvas-block[data-block-id="${CSS.escape(blockId)}"]`);
                 if (blockEl) {
@@ -4813,7 +4824,7 @@
                 document.querySelector('.studio-header-card').scrollIntoView({behavior:'smooth',block:'start'});
             }
         });
-        document.querySelector('.ws-content').addEventListener('input', () => { markStudioDirty(); builderJourney.refresh(); });
+        document.querySelector('.ws-content').addEventListener('input', () => builderJourney.refresh());
         document.getElementById('studioPageSelect').value = currentPage;
 
         hydrateInitialBuilderState();
