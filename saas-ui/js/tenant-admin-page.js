@@ -203,8 +203,54 @@
                 }
                 loadLiveStoreStaff();
                 loadTenantPaymentSettings();
+                loadTenantIndustrySetting();
             }
         });
+
+        async function loadTenantIndustrySetting() {
+            const sel = document.getElementById('tenantIndustrySelect');
+            const msg = document.getElementById('tenantIndustryMsg');
+            if (!sel) return;
+            try {
+                const res = await fetch('/api/tenant/settings', { credentials: 'same-origin', cache: 'no-store' });
+                if (!res.ok) return;
+                const data = await res.json().catch(() => ({}));
+                sel.value = String(data?.settings?.industry || '').trim().toLowerCase();
+                if (msg) msg.textContent = '';
+            } catch {}
+        }
+
+        async function saveTenantIndustrySetting() {
+            const sel = document.getElementById('tenantIndustrySelect');
+            const btn = document.getElementById('btnSaveTenantIndustry');
+            const msg = document.getElementById('tenantIndustryMsg');
+            if (!sel) return;
+            if (btn) btn.disabled = true;
+            if (msg) msg.textContent = 'Đang lưu…';
+            try {
+                const res = await fetch('/api/tenant/settings', {
+                    method: 'PUT',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ industry: sel.value }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok) throw new Error(data.message || data.error || 'Chưa lưu được ngành gợi ý.');
+                if (msg) {
+                    msg.style.color = '#065f46';
+                    msg.textContent = 'Đã lưu ngành gợi ý. Nội dung website hiện tại không thay đổi.';
+                }
+                window.showToast('Đã lưu ngành gợi ý mẫu website.');
+            } catch (err) {
+                if (msg) {
+                    msg.style.color = '#991b1b';
+                    msg.textContent = 'Chưa lưu được: ' + (err?.message || 'Vui lòng thử lại.');
+                }
+                window.showToast('Chưa lưu được ngành gợi ý.', 'error');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
 
         let paymentRequest = 0;
         let paymentBanks = [];
@@ -814,6 +860,7 @@
 
         // CSP script-src 'self' safe event bindings
         document.getElementById('tenantStaffInviteForm')?.addEventListener('submit', submitTenantStaffInvite);
+        document.getElementById('btnSaveTenantIndustry')?.addEventListener('click', saveTenantIndustrySetting);
         document.getElementById('ownerStagingLoginForm')?.addEventListener('submit', submitOwnerLogin);
         document.getElementById('tenantPaymentForm')?.addEventListener('submit', saveTenantPaymentSettings);
         document.getElementById('payBankFilter')?.addEventListener('input', (e) => {

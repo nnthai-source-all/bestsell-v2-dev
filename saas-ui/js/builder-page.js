@@ -106,32 +106,110 @@
 
         let currentPage = ['home','products','about','landing','contact'].includes(new URLSearchParams(location.search).get('page')) ? new URLSearchParams(location.search).get('page') : 'home';
         let selectedBlockId = null;
-        function getInitialIndustry() {
-            const host = typeof window !== 'undefined' ? window.location.hostname : '';
-            const shop = typeof window !== 'undefined' ? new URLSearchParams(location.search).get('shop') : '';
-            if (host.includes('hongto') || shop === 'shophongto') {
-                return 'ecommerce';
-            }
-            return 'all';
-        }
-        function getTenantDomain() {
-            return siteStatus.customDomain || siteStatus.subdomain || location.host;
-        }
-        function getInitialTemplateId() {
-            const host = typeof window !== 'undefined' ? window.location.hostname : '';
-            const shop = typeof window !== 'undefined' ? new URLSearchParams(location.search).get('shop') : '';
-            if (host.includes('hongto') || shop === 'shophongto') {
-                return 'ecom-hongto';
-            }
-            return 're-horizon';
-        }
-        let selectedTemplateIndustry = getInitialIndustry();
-        let activeTemplateId = getInitialTemplateId();
+        const INDUSTRY_CARDS = [
+            { key: 'ecommerce', label: 'TMĐT & bán lẻ', desc: 'Cửa hàng, giỏ hàng, combo', thumb: 'assets/images/farm_hero_banner.jpg' },
+            { key: 'services', label: 'Spa & dịch vụ', desc: 'Đặt lịch hẹn, bảng dịch vụ', thumb: 'assets/images/spa_pro_luxury_wellness_hero.jpg' },
+            { key: 'corporate', label: 'Doanh nghiệp B2B', desc: 'Hồ sơ năng lực, báo giá', thumb: 'assets/images/demo2_vietan_logistics_port_hero.jpg' },
+            { key: 'tech', label: 'Công nghệ IT', desc: 'SaaS, sản phẩm số, API', thumb: 'assets/images/tpl_03_techflow_saas.jpg' },
+            { key: 'realestate', label: 'Bất động sản', desc: 'Dự án, mặt bằng, bảng giá', thumb: 'assets/images/re_en_emerald_marina_hero.jpg' },
+        ];
+        const VALID_STORE_INDUSTRIES = new Set(['', 'realestate', 'ecommerce', 'corporate', 'tech', 'services', 'other']);
+        let savedStoreIndustry = '';
+        let activeTemplateId = null;
+        let selectedTemplateIndustry = 'all';
         const pickedTemplateIds = new Set();
         const blockUiState = new Map(); // per-block interactive state (loan calc, floorplan tab, code tab, booking slot)
         let canvasViewMode = 'edit'; // 'edit' | 'demo'
-        let activeDemoUrl = activeTemplateId === 'ecom-hongto' ? 'shop.html?shop=shophongto' : 'demos/real-estate/index.html';
+        let activeDemoUrl = '';
         let activeDomain = getTenantDomain();
+
+        function getTenantDomain() {
+            return siteStatus.customDomain || siteStatus.subdomain || location.host;
+        }
+        function isHongToStore() {
+            return user?.storeId === 'shophongto';
+        }
+        function getVisibleTemplatesForIndustry(ind) {
+            if (!TPL_LIB) return [];
+            const raw = TPL_LIB.getByIndustry(ind === 'other' ? 'all' : (ind || 'all'));
+            return isHongToStore() ? raw : raw.filter(t => t.id !== 'ecom-hongto');
+        }
+        function industryToFilterKey(ind) {
+            if (!ind || ind === 'other' || ind === 'all') return 'all';
+            return VALID_STORE_INDUSTRIES.has(ind) ? ind : 'all';
+        }
+        function renderIndustryPicker() {
+            const grid = document.getElementById('builderIndustryGrid');
+            if (!grid) return;
+            grid.replaceChildren();
+            for (const card of INDUSTRY_CARDS) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'industry-choice-card' + (savedStoreIndustry === card.key ? ' active' : '');
+                btn.dataset.bPickInd = card.key;
+                const img = document.createElement('img');
+                img.src = card.thumb;
+                img.alt = card.label;
+                img.loading = 'lazy';
+                const body = document.createElement('div');
+                body.className = 'industry-choice-body';
+                const strong = document.createElement('strong');
+                strong.textContent = card.label;
+                const span = document.createElement('span');
+                span.textContent = card.desc;
+                body.append(strong, span);
+                btn.append(img, body);
+                grid.append(btn);
+            }
+            const otherBtn = document.getElementById('btnPickIndustryOther');
+            if (otherBtn) otherBtn.className = 'btn btn-sm ' + (savedStoreIndustry === 'other' ? 'btn-primary' : 'btn-secondary');
+        }
+        async function saveStoreIndustryPreference(nextIndustry) {
+            const msgEl = document.getElementById('builderIndustryMsg');
+            const normalized = VALID_STORE_INDUSTRIES.has(nextIndustry) ? nextIndustry : '';
+            if (nextIndustry === 'all') {
+                setTemplateIndustry('all', true);
+                if (msgEl) msgEl.textContent = 'Đang hiển thị tất cả mẫu đa ngành.';
+                return true;
+            }
+            if (msgEl) msgEl.textContent = 'Đang lưu ngành gợi ý…';
+            try {
+                const res = await fetch('/api/tenant/settings', {
+                    method: 'PUT',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ industry: normalized }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok) {
+                    throw new Error(data.message || data.error || 'Chưa lưu được ngành nghề.');
+                }
+                savedStoreIndustry = data.industry ?? normalized;
+                renderIndustryPicker();
+                const filterKey = industryToFilterKey(savedStoreIndustry);
+                setTemplateIndustry(filterKey, true);
+                if (msgEl) {
+                    const label = INDUSTRY_CARDS.find(c => c.key === savedStoreIndustry)?.label || (savedStoreIndustry === 'other' ? 'Khác' : 'Tất cả ngành');
+                    msgEl.textContent = `Đã lưu ngành gợi ý: ${label}. Đổi ngành không làm thay đổi nội dung website đang có.`;
+                }
+                return true;
+            } catch (err) {
+                if (msgEl) msgEl.textContent = 'Lỗi lưu ngành gợi ý: ' + (err?.message || 'Vui lòng thử lại.');
+                window.showToast('Chưa lưu được ngành gợi ý. Vui lòng thử lại.');
+                return false;
+            }
+        }
+        async function loadSavedStoreIndustry() {
+            try {
+                const res = await fetch('/api/tenant/settings', { credentials: 'same-origin', cache: 'no-store' });
+                if (!res.ok) return '';
+                const data = await res.json().catch(() => ({}));
+                const val = String(data?.settings?.industry || '').trim().toLowerCase();
+                return VALID_STORE_INDUSTRIES.has(val) ? val : '';
+            } catch {
+                return '';
+            }
+        }
 
         const TPL_LIB = window.BestSellBuilderTemplates;
 
@@ -542,8 +620,48 @@
             return (0.299 * r + 0.587 * g + 0.114 * b) < 125;
         }
 
+        const picker = document.getElementById('builderIndustryPicker');
+        const btnChangeIndustry = document.getElementById('btnChangeIndustry');
+        const btnCloseIndustryPicker = document.getElementById('btnCloseIndustryPicker');
+        if (btnChangeIndustry && picker) {
+            btnChangeIndustry.hidden = false;
+            btnChangeIndustry.addEventListener('click', () => {
+                picker.hidden = !picker.hidden;
+                btnChangeIndustry.setAttribute('aria-expanded', String(!picker.hidden));
+                if (btnCloseIndustryPicker) btnCloseIndustryPicker.hidden = picker.hidden;
+                if (!picker.hidden) renderIndustryPicker();
+            });
+        }
+        if (btnCloseIndustryPicker && picker) {
+            btnCloseIndustryPicker.addEventListener('click', () => {
+                picker.hidden = true;
+                if (btnChangeIndustry) btnChangeIndustry.setAttribute('aria-expanded', 'false');
+            });
+        }
+        document.getElementById('btnStartBlankCanvas')?.addEventListener('click', () => {
+            if (picker) picker.hidden = true;
+            if (btnChangeIndustry) btnChangeIndustry.setAttribute('aria-expanded', 'false');
+            window.BestSellStore.update(st => {
+                if (!st.studioPages) st.studioPages = {};
+                st.studioPages[currentPage] = [];
+            });
+            selectedBlockId = null;
+            renderStudio();
+            window.showToast('Đã sẵn sàng trang trắng. Bạn có thể thêm khối từ cột bên trái bất cứ lúc nào.');
+        });
+        document.addEventListener('click', async (ev) => {
+            const pickBtn = ev.target.closest?.('[data-b-pick-ind]');
+            if (!pickBtn) return;
+            const ind = pickBtn.getAttribute('data-b-pick-ind');
+            await saveStoreIndustryPreference(ind);
+            const ribbonEl = document.getElementById('templateRibbonCard');
+            if (ribbonEl) ribbonEl.hidden = false;
+            toggleTemplateRibbon(true);
+            ribbonEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+
         function getActiveTemplate() {
-            return TPL_LIB?.getById(activeTemplateId) || TPL_LIB?.TEMPLATES[0] || null;
+            return activeTemplateId ? (TPL_LIB?.getById(activeTemplateId) || null) : null;
         }
 
         function toggleTemplateRibbon(forceOpen) {
@@ -586,7 +704,7 @@
             const q = (document.getElementById('tplRibbonSearch')?.value || '').trim().toLocaleLowerCase('vi');
 
             filterHost.innerHTML = TPL_LIB.INDUSTRIES.map(ind => {
-                const count = ind.key === 'all' ? TPL_LIB.TEMPLATES.length : TPL_LIB.getByIndustry(ind.key).length;
+                const count = getVisibleTemplatesForIndustry(ind.key).length;
                 const active = selectedTemplateIndustry === ind.key;
                 return `
                     <button type="button" role="tab" aria-selected="${active}" class="tpl-filter-chip ${active ? 'active' : ''}" data-b-tpl-ind="${escapeStudioText(ind.key)}">
@@ -597,7 +715,7 @@
                 `;
             }).join('');
 
-            const baseList = TPL_LIB.getByIndustry(selectedTemplateIndustry);
+            const baseList = getVisibleTemplatesForIndustry(selectedTemplateIndustry);
             const filtered = q ? baseList.filter(t => {
                 const hay = (t.name + ' ' + t.tag + ' ' + t.industryLabel + ' ' + t.highlights.join(' ')).toLocaleLowerCase('vi');
                 return hay.includes(q);
@@ -1027,7 +1145,7 @@
             const promptInd = TPL_LIB.detectIndustryFromPrompt(builderPrompt.value);
             const activeInd = selectedTemplateIndustry !== 'all'
                 ? selectedTemplateIndustry
-                : (promptInd !== 'all' ? promptInd : (getActiveTemplate()?.industry || 'realestate'));
+                : (promptInd !== 'all' ? promptInd : (getActiveTemplate()?.industry || 'all'));
             const keys = TPL_LIB.INDUSTRY_SUGGESTED_KEYS[activeInd] || TPL_LIB.INDUSTRY_SUGGESTED_KEYS.all;
 
             suggestionsHost.replaceChildren();
@@ -2519,21 +2637,36 @@
         }
 
         function runAiGenerateSite() {
-            const promptText = document.getElementById('builderAiPrompt').value.trim() || 'Website bất động sản cao cấp';
+            const promptText = document.getElementById('builderAiPrompt').value.trim();
+            if (!promptText && selectedTemplateIndustry === 'all') {
+                const pickerEl = document.getElementById('builderIndustryPicker');
+                if (pickerEl) {
+                    pickerEl.hidden = false;
+                    renderIndustryPicker();
+                    pickerEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+                window.showToast('Vui lòng chọn ngành nghề hoặc nhập mô tả website trước khi tạo.');
+                return;
+            }
             const res = window.BestSellStore.consumeAiCredits(25, 'AI Website Builder Generator');
             if (!res.ok) return window.showToast(res.reason, 'error');
 
             const p = promptText.toLocaleLowerCase('vi');
-            const promptPick = TPL_LIB ? TPL_LIB.TEMPLATES.find(t =>
+            const pool = getVisibleTemplatesForIndustry('all');
+            const promptPick = TPL_LIB ? pool.find(t =>
                 p.includes(t.id.toLocaleLowerCase('vi')) ||
                 p.includes(t.name.toLocaleLowerCase('vi')) ||
                 (t.tag && p.includes(t.tag.toLocaleLowerCase('vi')))
             ) : null;
 
-            const detected = TPL_LIB ? TPL_LIB.detectIndustryFromPrompt(promptText) : 'realestate';
-            const ind = promptPick ? promptPick.industry : (detected === 'all' ? (selectedTemplateIndustry !== 'all' ? selectedTemplateIndustry : 'realestate') : detected);
-            const candidates = TPL_LIB.getByIndustry(ind);
-            const picked = promptPick || candidates[0] || TPL_LIB.TEMPLATES[0];
+            const detected = TPL_LIB ? TPL_LIB.detectIndustryFromPrompt(promptText) : 'all';
+            const ind = promptPick ? promptPick.industry : (detected === 'all' ? selectedTemplateIndustry : detected);
+            const candidates = getVisibleTemplatesForIndustry(ind);
+            const picked = promptPick || candidates[0] || null;
+            if (!picked) {
+                window.showToast('Chưa tìm thấy mẫu phù hợp. Bạn hãy chọn trực tiếp trong kho mẫu.');
+                return;
+            }
 
             setTemplateIndustry(ind, false);
             document.getElementById('studioPageSelect').value = 'home';
@@ -4566,53 +4699,61 @@
                 return;
             }
 
+            savedStoreIndustry = await loadSavedStoreIndustry();
+            renderIndustryPicker();
+
             syncActiveTemplateFromBlocks(getBlocks());
             renderTemplateRibbon();
             renderStudio();
+
             if (urlTemplate && TPL_LIB?.getById(urlTemplate)) {
                 const tpl = TPL_LIB.getById(urlTemplate);
-                setTemplateIndustry(tpl.industry, false);
-                await applyStudioTemplate(tpl.id, null, true, true);
-                return;
-            }
-
-            if (urlIndustry && TPL_LIB?.INDUSTRIES.some(i => i.key === urlIndustry)) {
-                setTemplateIndustry(urlIndustry, false);
-                const first = TPL_LIB.getByIndustry(urlIndustry)[0];
-                if (first) {
-                    await applyStudioTemplate(first.id, null, true, true);
+                if (tpl.id !== 'ecom-hongto' || isHongToStore()) {
+                    setTemplateIndustry(tpl.industry, false);
+                    await applyStudioTemplate(tpl.id, null, true, true);
                     return;
                 }
             }
 
             const currentBlocks = getBlocks();
-            // 4. Nếu đã có dữ liệu người dùng (từ server hoặc local storage), hiển thị ngay và KHÔNG BAO GIỜ bị mẫu mặc định ghi đè!
-            if (loadedUserContent || siteStatus.hasData || siteStatus.isLive) {
+            const hasExisting = loadedUserContent || siteStatus.hasData || siteStatus.isLive;
+            // 4. Nếu đã có dữ liệu người dùng (từ server hoặc local storage), hiển thị ngay và KHÔNG BAO GIỜ tự ghi đè!
+            if (hasExisting) {
+                if (urlIndustry && TPL_LIB?.INDUSTRIES.some(i => i.key === urlIndustry)) {
+                    setTemplateIndustry(urlIndustry, false);
+                } else if (savedStoreIndustry) {
+                    setTemplateIndustry(industryToFilterKey(savedStoreIndustry), false);
+                }
                 syncActiveTemplateFromBlocks(currentBlocks);
                 renderTemplateRibbon();
                 renderStudio();
                 return;
             }
 
-            // 5. Khi cửa hàng chưa có bản lưu riêng: Tự động gán mẫu chuẩn của thương hiệu
-            const isHongTo = storeId === 'shophongto' || window.location.hostname.includes('hongto');
-            if (TPL_LIB) {
-                let pick = isHongTo ? TPL_LIB.getById('ecom-hongto') : null;
-                if (!pick) {
-                    const defaultInd = isHongTo ? 'ecommerce' : 'realestate';
-                    const detected = urlPrompt ? TPL_LIB.detectIndustryFromPrompt(urlPrompt) : defaultInd;
-                    pick = (detected !== 'all' ? TPL_LIB.getByIndustry(detected)[0] : null) || TPL_LIB.TEMPLATES[0];
-                }
-                if (pick) {
-                    activeTemplateId = pick.id;
-                    activeDemoUrl = pick.demoUrl;
-                    activeDomain = getTenantDomain() || pick.domain;
-                    await applyStudioTemplate(pick.id, urlPrompt || null, true, true);
-                    return;
-                }
+            // 5. Khi cửa hàng còn trống: KHÔNG tự áp dụng mẫu bất động sản và KHÔNG giữ dữ liệu mẫu Hồng Tỏ từ state.js!
+            if (!isHongToStore()) {
+                window.BestSellStore.update(st => {
+                    if (!st.studioPages) st.studioPages = {};
+                    st.studioPages[currentPage] = [];
+                });
+                selectedBlockId = null;
             }
+            // Ưu tiên: lựa chọn rõ ràng trên URL (chỉ lọc, không tự lưu) -> ngành đã lưu -> gợi ý từ prompt -> 'all'.
+            const promptDetected = urlPrompt ? (TPL_LIB?.detectIndustryFromPrompt(urlPrompt) || 'all') : 'all';
+            const initialFilter = (urlIndustry && TPL_LIB?.INDUSTRIES.some(i => i.key === urlIndustry))
+                ? urlIndustry
+                : (savedStoreIndustry ? industryToFilterKey(savedStoreIndustry) : (promptDetected !== 'all' ? promptDetected : 'all'));
+            setTemplateIndustry(initialFilter, false);
 
-            syncActiveTemplateFromBlocks(currentBlocks);
+            const pickerEl = document.getElementById('builderIndustryPicker');
+            if (pickerEl) {
+                pickerEl.hidden = false;
+                renderIndustryPicker();
+                if (btnChangeIndustry) btnChangeIndustry.setAttribute('aria-expanded', 'true');
+                if (btnCloseIndustryPicker) btnCloseIndustryPicker.hidden = false;
+            }
+            const ribbonEl = document.getElementById('templateRibbonCard');
+            if (ribbonEl) ribbonEl.hidden = false;
             renderTemplateRibbon();
             renderStudio();
         }

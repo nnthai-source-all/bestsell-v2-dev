@@ -319,6 +319,7 @@ export async function ensureCommerceCatalogTables(db) {
       address TEXT DEFAULT '',
       subdomain TEXT DEFAULT '',
       theme_color TEXT DEFAULT '#e11d48',
+      industry TEXT NOT NULL DEFAULT '',
       bank_name TEXT DEFAULT '',
       bank_account_no TEXT DEFAULT '',
       bank_account_name TEXT DEFAULT '',
@@ -384,7 +385,10 @@ export async function ensureCommerceCatalogTables(db) {
   try { await db.prepare("ALTER TABLE tenant_store_settings ADD COLUMN bank_account_no TEXT DEFAULT ''").run(); } catch {}
   try { await db.prepare("ALTER TABLE tenant_store_settings ADD COLUMN bank_account_name TEXT DEFAULT ''").run(); } catch {}
   try { await db.prepare("ALTER TABLE tenant_store_settings ADD COLUMN bank_bin TEXT DEFAULT ''").run(); } catch {}
+  try { await db.prepare("ALTER TABLE tenant_store_settings ADD COLUMN industry TEXT NOT NULL DEFAULT ''").run(); } catch {}
 }
+
+const ALLOWED_TENANT_INDUSTRIES = new Set(["", "realestate", "ecommerce", "corporate", "tech", "services", "other"]);
 
 export async function seedTenantCatalog(db, storeId = "shophongto", forceReset = false) {
   if (!db) return;
@@ -405,8 +409,18 @@ export async function seedTenantCatalog(db, storeId = "shophongto", forceReset =
     if (!forceReset && await db.prepare("SELECT store_id FROM tenant_store_settings WHERE store_id = ?").bind(storeId).first()) return;
     try {
       await db.prepare(`
-        INSERT OR REPLACE INTO tenant_store_settings (store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, updated_at)
+        INSERT INTO tenant_store_settings (store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(store_id) DO UPDATE SET
+          store_name = excluded.store_name,
+          logo = excluded.logo,
+          banner = excluded.banner,
+          hotline = excluded.hotline,
+          zalo = excluded.zalo,
+          email = excluded.email,
+          address = excluded.address,
+          theme_color = excluded.theme_color,
+          updated_at = excluded.updated_at
       `).bind(
         "thao-rita",
         "SDVICO – Thảo Rita",
@@ -486,10 +500,20 @@ export async function seedTenantCatalog(db, storeId = "shophongto", forceReset =
   const settingsRow = await db.prepare("SELECT store_id FROM tenant_store_settings WHERE store_id = ?").bind(storeId).first();
   if (!forceReset && ((countRow && countRow.c > 0) || settingsRow)) return;
 
-  // Settings (profile only; bank/payment settings are managed solely via tenant_payment_settings)
+  // Settings (profile only; bank/payment settings live in tenant_payment_settings; preserve industry on reset)
   await db.prepare(`
-    INSERT OR REPLACE INTO tenant_store_settings (store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, updated_at)
+    INSERT INTO tenant_store_settings (store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(store_id) DO UPDATE SET
+      store_name = excluded.store_name,
+      logo = excluded.logo,
+      banner = excluded.banner,
+      hotline = excluded.hotline,
+      zalo = excluded.zalo,
+      email = excluded.email,
+      address = excluded.address,
+      theme_color = excluded.theme_color,
+      updated_at = excluded.updated_at
   `).bind(
     storeId,
     "Shop Hồng Tỏ Thân Thiện",
@@ -891,13 +915,9 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
 
   // 1. GET full catalog for store (Public Storefront & Tenant Admin)
   if ((pathname === "/api/tenant/catalog" || pathname === "/api/public/catalog") && (method === "GET" || method === "HEAD")) {
-    const settings = await env.DB.prepare("SELECT * FROM tenant_store_settings WHERE store_id = ?").bind(storeId).first();
-    // Older databases prefilled these exact beneficiary details even for unrelated shops.
-    if (pathname === "/api/public/catalog" && storeId !== "shophongto" &&
-        settings?.bank_account_no === "0903178339" && settings.bank_bin === "970436" &&
-        settings.bank_account_name?.trim().toUpperCase() === "HỒNG TỎ") {
-      Object.assign(settings, { bank_name: "", bank_account_no: "", bank_account_name: "", bank_bin: "" });
-    }
+    const settings = await env.DB.prepare(
+      "SELECT store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, updated_at FROM tenant_store_settings WHERE store_id = ?"
+    ).bind(storeId).first();
     if (pathname === "/api/public/catalog" && !settings) {
       const known = await env.DB.prepare(
         "SELECT 1 FROM tenant_products WHERE store_id=? UNION ALL SELECT 1 FROM store_memberships WHERE store_id=? AND status='active' LIMIT 1"
@@ -1405,8 +1425,8 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
           headers: { "Content-Type": "application/json; charset=utf-8" }
         });
       }
-      const row = await env.DB.prepare("SELECT store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, updated_at FROM tenant_store_settings WHERE store_id = ?").bind(targetStore).first();
-      return new Response(JSON.stringify({ ok: true, storeId: targetStore, settings: row || {} }), {
+      const row = await env.DB.prepare("SELECT store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, industry, updated_at FROM tenant_store_settings WHERE store_id = ?").bind(targetStore).first();
+      return new Response(JSON.stringify({ ok: true, storeId: targetStore, settings: row ? { ...row, industry: row.industry || "" } : { store_id: targetStore, industry: "" } }), {
         status: 200,
         headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }
       });
@@ -1447,7 +1467,21 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
         });
       }
 
-      const existing = await env.DB.prepare("SELECT * FROM tenant_store_settings WHERE store_id = ?").bind(targetStore).first();
+      const hasIndustry = Object.prototype.hasOwnProperty.call(body, "industry");
+      const rawIndustry = hasIndustry ? String(body.industry ?? "").trim().toLowerCase() : undefined;
+      if (hasIndustry && !ALLOWED_TENANT_INDUSTRIES.has(rawIndustry)) {
+        return new Response(JSON.stringify({
+          ok: false,
+          code: "INVALID_INDUSTRY",
+          error: "INVALID_INDUSTRY",
+          message: "Ngành nghề đã chọn không hợp lệ."
+        }), {
+          status: 400,
+          headers: { "Content-Type": "application/json; charset=utf-8" }
+        });
+      }
+
+      const existing = await env.DB.prepare("SELECT store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, industry FROM tenant_store_settings WHERE store_id = ?").bind(targetStore).first();
       const pick = (a, b, fallback) => {
         if (a !== undefined) return String(a || "").trim();
         if (b !== undefined) return String(b || "").trim();
@@ -1461,11 +1495,12 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
       const email = pick(body.email, undefined, existing?.email || "");
       const address = pick(body.address, undefined, existing?.address || "");
       const themeColor = pick(body.themeColor, body.theme_color, existing?.theme_color || "#e11d48");
+      const industry = hasIndustry ? rawIndustry : String(existing?.industry || "").trim().toLowerCase();
       const now = new Date().toISOString();
 
       await env.DB.prepare(`
-        INSERT INTO tenant_store_settings (store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tenant_store_settings (store_id, store_name, logo, banner, hotline, zalo, email, address, subdomain, theme_color, industry, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(store_id) DO UPDATE SET
           store_name = excluded.store_name,
           logo = excluded.logo,
@@ -1475,10 +1510,11 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
           email = excluded.email,
           address = excluded.address,
           theme_color = excluded.theme_color,
+          industry = excluded.industry,
           updated_at = excluded.updated_at
-      `).bind(targetStore, storeName, logo, banner, hotline, zalo, email, address, targetStore, themeColor, now).run();
+      `).bind(targetStore, storeName, logo, banner, hotline, zalo, email, address, targetStore, themeColor, industry, now).run();
 
-      return new Response(JSON.stringify({ ok: true, storeId: targetStore, storeName, hotline, zalo, email, address, themeColor }), {
+      return new Response(JSON.stringify({ ok: true, storeId: targetStore, storeName, hotline, zalo, email, address, themeColor, industry }), {
         status: 200,
         headers: { "Content-Type": "application/json; charset=utf-8" }
       });

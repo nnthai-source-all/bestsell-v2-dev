@@ -220,6 +220,25 @@
                                     <tbody id="tenantSitesBody"></tbody>
                                 </table>
                             </div>
+                            <div class="card-subtle" id="tenantIndustryCard" style="margin-top:16px;padding:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                                <div style="min-width:0;flex:1 1 260px;">
+                                    <div style="font-weight:700;font-size:0.88rem;">Ngành gợi ý mẫu website</div>
+                                    <div class="muted-text" style="font-size:0.78rem;">Chỉ thay đổi các mẫu gợi ý khi bạn mở trình thiết kế, không làm thay đổi nội dung website đang có.</div>
+                                    <div id="tenantIndustryMsg" class="muted-text" style="font-size:0.76rem;margin-top:4px;" role="status"></div>
+                                </div>
+                                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                    <select id="tenantIndustrySelect" class="select" style="width:auto;min-width:190px;" aria-label="Chọn ngành gợi ý mẫu website">
+                                        <option value="">Chưa chọn (xem tất cả)</option>
+                                        <option value="ecommerce">TMĐT &amp; bán lẻ</option>
+                                        <option value="services">Spa &amp; dịch vụ</option>
+                                        <option value="corporate">Doanh nghiệp B2B</option>
+                                        <option value="tech">Công nghệ IT</option>
+                                        <option value="realestate">Bất động sản</option>
+                                        <option value="other">Khác</option>
+                                    </select>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="btnSaveTenantIndustry">Lưu ngành gợi ý</button>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Tab 3: Staff & RBAC (Live Store Members + Role Assignment + Invite) -->

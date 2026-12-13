@@ -1718,7 +1718,76 @@
             .ws-short-card { flex:0 0 160px; min-width:152px; }
         }
     #changeShopTemplate[hidden], #templateRibbonCard[hidden],
-        #publishJourney[hidden], #builderNextSteps[hidden] { display: none !important; }
+        #publishJourney[hidden], #builderNextSteps[hidden], #builderIndustryPicker[hidden], #btnChangeIndustry[hidden] { display: none !important; }
+        .industry-picker-card {
+            margin: 12px 0 14px;
+            padding: 18px;
+            background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+            border: 1.5px solid #cbd5e1;
+            border-radius: var(--radius-lg);
+            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+        }
+        .industry-picker-grid {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 10px;
+            margin-top: 12px;
+        }
+        .industry-choice-card {
+            border: 1.5px solid var(--border-color);
+            border-radius: 12px;
+            background: #ffffff;
+            overflow: hidden;
+            padding: 0;
+            text-align: left;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        .industry-choice-card:hover {
+            border-color: var(--primary-accent);
+            transform: translateY(-2px);
+            box-shadow: 0 6px 16px rgba(37, 99, 235, 0.12);
+        }
+        .industry-choice-card.active {
+            border-color: var(--primary-accent);
+            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+        }
+        .industry-choice-card img {
+            width: 100%;
+            height: 86px;
+            object-fit: cover;
+            display: block;
+        }
+        .industry-choice-body {
+            padding: 9px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .industry-choice-body strong {
+            font-size: 0.82rem;
+            color: var(--text-primary);
+        }
+        .industry-choice-body span {
+            font-size: 0.72rem;
+            color: var(--text-muted);
+        }
+        .industry-picker-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 12px;
+            align-items: center;
+        }
+        @media (max-width: 1024px) {
+            .industry-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
+        @media (max-width: 640px) {
+            .industry-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .industry-picker-card { padding: 14px; }
+        }
         </style>
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
@@ -1824,8 +1893,29 @@
                     </div>
                 </div>
 
+                <!-- FIRST-TIME INDUSTRY PICKER (shown when shop has no saved content yet or user clicks Đổi ngành gợi ý) -->
+                <section class="industry-picker-card" id="builderIndustryPicker" aria-label="Chọn ngành nghề để gợi ý mẫu website" hidden>
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+                        <div>
+                            <h2 class="h3-card" style="margin:0 0 4px;">Bạn muốn tạo website thuộc ngành nào?</h2>
+                            <p class="muted-text" style="font-size:0.82rem;margin:0;">Chọn ngành để lọc đúng các mẫu phù hợp. Việc đổi ngành gợi ý không làm thay đổi nội dung website đang có.</p>
+                        </div>
+                        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseIndustryPicker" hidden>Đóng</button>
+                    </div>
+                    <div class="industry-picker-grid" id="builderIndustryGrid"></div>
+                    <div class="industry-picker-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" id="btnPickIndustryOther" data-b-pick-ind="other">Khác</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btnPickIndustryAll" data-b-pick-ind="all">Xem tất cả mẫu</button>
+                        <button type="button" class="btn btn-ghost btn-sm" id="btnStartBlankCanvas">Bắt đầu trang trắng</button>
+                    </div>
+                    <div id="builderIndustryMsg" class="muted-text" style="font-size:0.78rem;margin-top:8px;" role="status"></div>
+                </section>
+
                 <!-- TOP READY-MADE TEMPLATES RIBBON WITH INDUSTRY FILTER -->
-                <button type="button" class="btn btn-secondary btn-sm" id="changeShopTemplate" aria-controls="templateRibbonCard" aria-expanded="false" hidden>Đổi mẫu giao diện</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+                    <button type="button" class="btn btn-secondary btn-sm" id="changeShopTemplate" aria-controls="templateRibbonCard" aria-expanded="false" hidden>Đổi mẫu giao diện</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btnChangeIndustry" aria-controls="builderIndustryPicker" aria-expanded="false" hidden>Đổi ngành gợi ý</button>
+                </div>
                 <section class="tpl-ribbon-card" id="templateRibbonCard" aria-label="Kho mẫu dựng sẵn theo ngành nghề">
                     <div class="tpl-ribbon-top">
                         <div class="tpl-ribbon-title-wrap">

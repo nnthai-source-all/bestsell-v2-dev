@@ -112,6 +112,12 @@ for (const { tag } of journal.entries) {
     }
     continue;
   }
+  if (tag === '0021_tenant_store_industry') {
+    const tssCols = db.prepare('PRAGMA table_info(tenant_store_settings)').all().map(c => c.name);
+    if (tssCols.length === 0 || tssCols.includes('industry')) continue;
+    db.exec(readFileSync(join(drizzleDir, tag + '.sql'), 'utf8'));
+    continue;
+  }
   db.exec(readFileSync(join(drizzleDir, tag + '.sql'), 'utf8'));
   if (tag === '0013_add_glp_pages_and_versions') {
     db.prepare('INSERT OR IGNORE INTO schema_migrations (tag, applied_at) VALUES (?, ?)').run(tag, new Date().toISOString());

@@ -141,6 +141,13 @@
       "when": 1797120000000,
       "tag": "0020_tenant_payment_settings",
       "breakpoints": false
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797206400000,
+      "tag": "0021_tenant_store_industry",
+      "breakpoints": false
     }
   ]
 }

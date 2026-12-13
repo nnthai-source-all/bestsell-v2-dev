@@ -109,6 +109,7 @@ assert.equal(
 
 assert.ok(journal.entries.some(entry => entry.tag === "0018_plans_entitlements_and_quotas"));
 assert.ok(journal.entries.some(entry => entry.tag === "0020_tenant_payment_settings"));
+assert.ok(journal.entries.some(entry => entry.tag === "0021_tenant_store_industry"));
 for (const { tag } of journal.entries) {
   await access(resolve(projectRoot, "dist/.openai/drizzle", tag + ".sql"));
 }

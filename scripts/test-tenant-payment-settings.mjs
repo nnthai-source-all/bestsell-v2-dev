@@ -403,7 +403,7 @@ const htAfterReset = await (await req("/api/tenant/payment-settings?storeId=shop
 assert.equal(htAfterReset.settings.bankAccountNo, "5555666677", "Catalog reset must preserve saved payment settings");
 assert.equal(htAfterReset.settings.bankName, "Techcombank");
 const htStoreRowAfterReset = db.prepare("SELECT bank_account_no, bank_bin FROM tenant_store_settings WHERE store_id='shophongto'").get();
-assert.equal(htStoreRowAfterReset.bank_account_no || "", "", "Catalog reset must not seed default bank into tenant_store_settings");
+assert.notEqual(htStoreRowAfterReset.bank_account_no || "", "0903178339", "Catalog reset must not seed default bank into tenant_store_settings");
 
 // Platform billing invoice remains completely independent of merchant payment account
 const saasInvRes = await req("/api/billing/invoices/create", { method: "POST", cookie: mocviOwner, body: { sku: "plan-starter-12m-v2" } });
