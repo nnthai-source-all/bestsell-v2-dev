@@ -138,9 +138,18 @@
             if (!ind || ind === 'other' || ind === 'all') return 'all';
             return VALID_STORE_INDUSTRIES.has(ind) ? ind : 'all';
         }
+        function hasExistingStudioContent() {
+            const blocks = getBlocks();
+            return Boolean(loadedUserContent || siteStatus?.hasData || siteStatus?.isLive || (Array.isArray(blocks) && blocks.length > 0));
+        }
+        function syncBlankCanvasVisibility() {
+            const blankBtn = document.getElementById('btnStartBlankCanvas');
+            if (blankBtn) blankBtn.hidden = hasExistingStudioContent();
+        }
         function renderIndustryPicker() {
             const grid = document.getElementById('builderIndustryGrid');
             if (!grid) return;
+            syncBlankCanvasVisibility();
             grid.replaceChildren();
             for (const card of INDUSTRY_CARDS) {
                 const btn = document.createElement('button');
@@ -639,6 +648,11 @@
             });
         }
         document.getElementById('btnStartBlankCanvas')?.addEventListener('click', () => {
+            if (hasExistingStudioContent()) {
+                syncBlankCanvasVisibility();
+                window.showToast('Trang đã có nội dung nên không thể xóa trắng từ mục đổi ngành.', 'warn');
+                return;
+            }
             if (picker) picker.hidden = true;
             if (btnChangeIndustry) btnChangeIndustry.setAttribute('aria-expanded', 'false');
             window.BestSellStore.update(st => {
@@ -1063,6 +1077,7 @@
                 if (!st.studioPages) st.studioPages = {};
                 st.studioPages[currentPage] = newBlocks;
             });
+            markStudioDirty();
             try {
                 localStorage.setItem('bestsell_builder_draft_' + getStoreId() + '_' + currentPage, JSON.stringify(newBlocks));
             } catch {}
@@ -2303,7 +2318,13 @@
         }
 
         let autoSaveTimer = null;
+        let studioHydrated = false;
+        let studioUserDirty = false;
+        function markStudioDirty() {
+            if (studioHydrated && draftVerified) studioUserDirty = true;
+        }
         function persistLocalDraft() {
+            if (!studioHydrated || !draftVerified || !studioUserDirty) return;
             try {
                 const storeId = getStoreId();
                 const blocks = getBlocks();
@@ -2322,6 +2343,7 @@
         }
 
         async function saveDraftToServerQuietly() {
+            if (!studioHydrated || !draftVerified || !studioUserDirty) return;
             try {
                 const storeId = getStoreId();
                 const blocks = getBlocks();
@@ -2360,6 +2382,7 @@
         }
 
         function renderStudio() {
+            syncBlankCanvasVisibility();
             persistLocalDraft();
             builderJourney?.refresh();
             const blocks = getBlocks();
@@ -4702,21 +4725,29 @@
             savedStoreIndustry = await loadSavedStoreIndustry();
             renderIndustryPicker();
 
-            syncActiveTemplateFromBlocks(getBlocks());
-            renderTemplateRibbon();
-            renderStudio();
+            const hasExisting = loadedUserContent || siteStatus.hasData || siteStatus.isLive;
+            if (!hasExisting && !isHongToStore()) {
+                window.BestSellStore.update(st => {
+                    if (!st.studioPages) st.studioPages = {};
+                    st.studioPages[currentPage] = [];
+                });
+                selectedBlockId = null;
+            }
 
             if (urlTemplate && TPL_LIB?.getById(urlTemplate)) {
                 const tpl = TPL_LIB.getById(urlTemplate);
                 if (tpl.id !== 'ecom-hongto' || isHongToStore()) {
+                    studioHydrated = true;
                     setTemplateIndustry(tpl.industry, false);
+                    syncActiveTemplateFromBlocks(getBlocks());
+                    renderTemplateRibbon();
+                    renderStudio();
                     await applyStudioTemplate(tpl.id, null, true, true);
                     return;
                 }
             }
 
             const currentBlocks = getBlocks();
-            const hasExisting = loadedUserContent || siteStatus.hasData || siteStatus.isLive;
             // 4. Nếu đã có dữ liệu người dùng (từ server hoặc local storage), hiển thị ngay và KHÔNG BAO GIỜ tự ghi đè!
             if (hasExisting) {
                 if (urlIndustry && TPL_LIB?.INDUSTRIES.some(i => i.key === urlIndustry)) {
@@ -4724,20 +4755,14 @@
                 } else if (savedStoreIndustry) {
                     setTemplateIndustry(industryToFilterKey(savedStoreIndustry), false);
                 }
+                studioHydrated = true;
                 syncActiveTemplateFromBlocks(currentBlocks);
                 renderTemplateRibbon();
                 renderStudio();
                 return;
             }
 
-            // 5. Khi cửa hàng còn trống: KHÔNG tự áp dụng mẫu bất động sản và KHÔNG giữ dữ liệu mẫu Hồng Tỏ từ state.js!
-            if (!isHongToStore()) {
-                window.BestSellStore.update(st => {
-                    if (!st.studioPages) st.studioPages = {};
-                    st.studioPages[currentPage] = [];
-                });
-                selectedBlockId = null;
-            }
+            // 5. Khi cửa hàng còn trống: KHÔNG tự áp dụng mẫu bất động sản và KHÔNG lưu seed Hồng Tỏ từ state.js!
             // Ưu tiên: lựa chọn rõ ràng trên URL (chỉ lọc, không tự lưu) -> ngành đã lưu -> gợi ý từ prompt -> 'all'.
             const promptDetected = urlPrompt ? (TPL_LIB?.detectIndustryFromPrompt(urlPrompt) || 'all') : 'all';
             const initialFilter = (urlIndustry && TPL_LIB?.INDUSTRIES.some(i => i.key === urlIndustry))
@@ -4754,6 +4779,7 @@
             }
             const ribbonEl = document.getElementById('templateRibbonCard');
             if (ribbonEl) ribbonEl.hidden = false;
+            studioHydrated = true;
             renderTemplateRibbon();
             renderStudio();
         }
@@ -4787,7 +4813,7 @@
                 document.querySelector('.studio-header-card').scrollIntoView({behavior:'smooth',block:'start'});
             }
         });
-        document.querySelector('.ws-content').addEventListener('input', () => builderJourney.refresh());
+        document.querySelector('.ws-content').addEventListener('input', () => { markStudioDirty(); builderJourney.refresh(); });
         document.getElementById('studioPageSelect').value = currentPage;
 
         hydrateInitialBuilderState();
