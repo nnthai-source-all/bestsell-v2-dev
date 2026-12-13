@@ -4,22 +4,88 @@
 
         let user;
         let siteStatus;
+        let authFailureKind = null;
         try {
             const session = await fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
-            if (!session.ok) throw new Error();
+            if (session.status === 401 || session.status === 403) {
+                authFailureKind = 'unauth';
+                throw new Error('UNAUTH');
+            }
+            if (!session.ok) {
+                authFailureKind = 'network';
+                throw new Error('SESSION_HTTP_' + session.status);
+            }
             user = (await session.json()).user;
-            if (!user?.storeId) throw new Error();
+            if (!user?.storeId) {
+                authFailureKind = 'no_store';
+                throw new Error('NO_STORE');
+            }
             const response = await fetch('/api/account/site-status', { credentials: 'same-origin', cache: 'no-store' });
-            if (!response.ok) throw new Error();
+            if (response.status === 401 || response.status === 403) {
+                authFailureKind = 'unauth';
+                throw new Error('UNAUTH');
+            }
+            if (!response.ok) {
+                authFailureKind = 'network';
+                throw new Error('STATUS_HTTP_' + response.status);
+            }
             siteStatus = await response.json();
-            if (siteStatus.storeId !== user.storeId || typeof siteStatus.hasData !== 'boolean' || typeof siteStatus.isLive !== 'boolean') throw new Error();
+            if (siteStatus.storeId !== user.storeId || typeof siteStatus.hasData !== 'boolean' || typeof siteStatus.isLive !== 'boolean') {
+                authFailureKind = 'network';
+                throw new Error('INVALID_STATUS');
+            }
         } catch {
-            const notice = document.createElement('p');
-            notice.textContent = 'Chưa xác minh được cửa hàng. Vui lòng đăng nhập và tải lại trang để tiếp tục chỉnh sửa.';
-            const login = document.createElement('a');
-            login.href = 'auth.html';
-            login.textContent = 'Đăng nhập';
-            document.body.replaceChildren(notice, login);
+            const nextTarget = location.pathname + location.search;
+            const loginHref = 'auth.html?next=' + encodeURIComponent(nextTarget);
+            const registerHref = 'auth.html?tab=register&next=' + encodeURIComponent(nextTarget);
+            const host = document.querySelector('main.ws-content') || document.querySelector('.ws-main') || document.body;
+            const card = document.createElement('section');
+            card.style.cssText = 'max-width:560px;margin:48px auto;padding:28px;border:1px solid var(--border-color,#e2e8f0);border-radius:16px;background:var(--bg-surface,#ffffff);box-shadow:0 10px 30px rgba(15,23,42,0.06);display:flex;flex-direction:column;gap:14px;';
+            const title = document.createElement('h1');
+            title.className = 'h2-section';
+            title.style.margin = '0';
+            const desc = document.createElement('p');
+            desc.className = 'muted-text';
+            desc.style.margin = '0';
+            const actions = document.createElement('div');
+            actions.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;margin-top:4px;';
+
+            if (authFailureKind === 'network') {
+                title.textContent = 'Chưa kết nối được tới máy chủ';
+                desc.textContent = 'Hệ thống tạm thời không tải được thông tin cửa hàng của bạn. Vui lòng kiểm tra kết nối mạng và thử tải lại trang.';
+                const retryBtn = document.createElement('button');
+                retryBtn.type = 'button';
+                retryBtn.className = 'btn btn-primary btn-sm';
+                retryBtn.textContent = 'Tải lại trang';
+                retryBtn.addEventListener('click', () => location.reload());
+                const homeLink = document.createElement('a');
+                homeLink.href = 'index.html';
+                homeLink.className = 'btn btn-secondary btn-sm';
+                homeLink.textContent = 'Về trang chủ BestSell';
+                actions.append(retryBtn, homeLink);
+            } else {
+                title.textContent = authFailureKind === 'no_store'
+                    ? 'Tài khoản chưa gắn cửa hàng'
+                    : 'Đăng nhập để mở trình thiết kế AI Builder';
+                desc.textContent = authFailureKind === 'no_store'
+                    ? 'Vui lòng tạo hoặc chọn cửa hàng của bạn để tiếp tục chỉnh sửa website.'
+                    : 'Đăng nhập hoặc đăng ký gói khởi nghiệp miễn phí để lưu bản nháp và xuất bản website của riêng bạn. Mọi nội dung gợi ý bạn vừa chọn sẽ được giữ lại sau khi đăng nhập.';
+                const login = document.createElement('a');
+                login.href = loginHref;
+                login.className = 'btn btn-primary btn-sm';
+                login.textContent = 'Đăng nhập';
+                const register = document.createElement('a');
+                register.href = registerHref;
+                register.className = 'btn btn-secondary btn-sm';
+                register.textContent = 'Đăng ký dùng thử 0 đ';
+                const back = document.createElement('a');
+                back.href = 'templates.html';
+                back.className = 'btn btn-ghost btn-sm';
+                back.textContent = 'Xem kho mẫu trước';
+                actions.append(login, register, back);
+            }
+            card.append(title, desc, actions);
+            host.replaceChildren(card);
             return;
         }
         const ribbon = document.getElementById('templateRibbonCard');

@@ -127,12 +127,14 @@
                 </div>
 
                 <div class="card" style="padding:0;overflow:hidden;">
-                    <div class="tab-bar" style="padding:0 18px;background:var(--bg-subtle);">
-                        <button class="tab-btn active" data-com-tab="products"><i class="fa-solid fa-tag"></i> 1. Danh sách sản phẩm</button>
-                        <button class="tab-btn" data-com-tab="categories"><i class="fa-solid fa-folder-tree"></i> 2. Danh mục ngành hàng</button>
-                        <button class="tab-btn" data-com-tab="inventory"><i class="fa-solid fa-warehouse"></i> 3. Kiểm soát tồn kho &amp; nhập hàng</button>
-                        <button class="tab-btn" data-com-tab="quotes"><i class="fa-solid fa-file-invoice-dollar"></i> 4. Báo giá B2B &amp; khách đoàn</button>
-                        <button class="tab-btn" data-com-tab="orders"><i class="fa-solid fa-receipt"></i> 5. Đơn hàng &amp; khách mua</button>
+                    <div class="tab-bar-scroll-wrap">
+                        <div class="tab-bar" id="commerceTabBar" style="padding:0 18px;background:var(--bg-subtle);">
+                            <button class="tab-btn active" data-com-tab="products"><i class="fa-solid fa-tag"></i> 1. Danh sách sản phẩm</button>
+                            <button class="tab-btn" data-com-tab="categories"><i class="fa-solid fa-folder-tree"></i> 2. Danh mục ngành hàng</button>
+                            <button class="tab-btn" data-com-tab="inventory"><i class="fa-solid fa-warehouse"></i> 3. Kiểm soát tồn kho &amp; nhập hàng</button>
+                            <button class="tab-btn" data-com-tab="quotes"><i class="fa-solid fa-file-invoice-dollar"></i> 4. Báo giá B2B &amp; khách đoàn</button>
+                            <button class="tab-btn" data-com-tab="orders"><i class="fa-solid fa-receipt"></i> 5. Đơn hàng &amp; khách mua</button>
+                        </div>
                     </div>
 
                     <div style="padding:20px;">
@@ -311,6 +313,9 @@
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                             <label class="field-label" style="margin:0;">Danh mục ngành hàng *</label>
                             <span id="lockedCatNotice" class="pill" style="display:none;font-size:0.7rem;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">Khóa theo danh mục</span>
+                        </div>
+                        <div id="noCategoryPrompt" class="notice-bar" style="display:none;margin-bottom:8px;background:#fffbeb;border-color:#fde68a;color:#92400e;font-size:0.8rem;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                            <span>Cửa hàng chưa có danh mục nào. Hãy bấm <strong>Tạo mới</strong> bên dưới trước khi lưu sản phẩm (dữ liệu đã nhập vẫn được giữ nguyên).</span>
                         </div>
                         <div style="display:flex;gap:6px;">
                             <select id="newProdCatSelect" class="select" style="flex:1;">

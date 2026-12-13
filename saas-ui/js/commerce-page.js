@@ -455,6 +455,8 @@
 
     function populateCategorySelect() {
         if (!newProdCatSelect) return;
+        const noCatPrompt = document.getElementById('noCategoryPrompt');
+        if (noCatPrompt) noCatPrompt.style.display = categories.length === 0 ? 'flex' : 'none';
         const currentVal = newProdCatSelect.value;
         newProdCatSelect.innerHTML = '<option value="">-- Chọn danh mục --</option>' +
             categories.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
@@ -943,6 +945,8 @@
         renderDynamicAttrs([]);
 
         populateCategorySelect();
+        const noCatPrompt = document.getElementById('noCategoryPrompt');
+        if (noCatPrompt) noCatPrompt.style.display = categories.length === 0 ? 'flex' : 'none';
         if (categoryName && newProdCatSelect) {
             newProdCatSelect.value = categoryName;
             newProdCatSelect.disabled = true;
@@ -2047,6 +2051,9 @@
                 document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
                 document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
                 this.classList.add('active');
+                if (typeof this.scrollIntoView === 'function') {
+                    this.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+                }
                 const targetPanel = document.getElementById('com-' + tabTarget) || document.getElementById(tabTarget);
                 if (targetPanel) targetPanel.classList.add('active');
                 if (tabTarget === 'quotes') {

@@ -87,11 +87,14 @@
             display: flex;
             align-items: center;
             gap: 12px;
-            flex-shrink: 0;
+            flex: 0 1 auto;
+            min-width: 0;
+            max-width: 440px;
         }
         .shop-logo {
             width: 48px;
             height: 48px;
+            flex-shrink: 0;
             border-radius: 50%;
             background: var(--primary-soft);
             color: var(--primary);
@@ -103,12 +106,18 @@
             object-fit: cover;
             box-shadow: var(--shadow-sm);
         }
+        .shop-name-block {
+            min-width: 0;
+        }
         .shop-name-block h1 {
             font-size: 1.15rem;
             font-weight: 800;
             letter-spacing: -0.01em;
             color: #0f172a;
             line-height: 1.2;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
         .shop-name-block p {
             font-size: 0.75rem;
@@ -117,12 +126,16 @@
             display: flex;
             align-items: center;
             gap: 4px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         /* Live Search Box */
         .header-search {
-            flex: 1;
-            max-width: 440px;
+            flex: 1 1 200px;
+            min-width: 160px;
+            max-width: 420px;
             position: relative;
         }
         .search-wrap {
@@ -2153,10 +2166,11 @@
             <div class="footer-col">
                 <h3>Chính sách &amp; hỗ trợ</h3>
                 <ul>
-                    <li><a href="javascript:void(0)">Chính sách bảo hành &amp; đổi trả 7 ngày</a></li>
-                    <li><a href="javascript:void(0)">Chính sách giao hỏa tốc 2 giờ</a></li>
-                    <li><a href="javascript:void(0)">Cam kết chất lượng 100% chính hãng</a></li>
-                    <li><a href="javascript:void(0)">Hướng dẫn thanh toán VietQR</a></li>
+                    <li data-hongto-only>Chính sách bảo hành &amp; đổi trả 7 ngày</li>
+                    <li data-hongto-only>Chính sách giao hỏa tốc 2 giờ</li>
+                    <li data-hongto-only>Cam kết chất lượng chính hãng</li>
+                    <li id="footerPolicyCodItem">Thanh toán tiền mặt khi nhận hàng (COD)</li>
+                    <li id="footerVietqrGuideItem" hidden><button type="button" id="footerVietqrGuideBtn" style="background:none;border:none;color:inherit;padding:0;font:inherit;cursor:pointer;text-decoration:underline;">Hướng dẫn thanh toán VietQR</button></li>
                 </ul>
             </div>
 

@@ -307,6 +307,18 @@
                 el.textContent = showFooterBank ? (val || '') : '';
             });
         }
+        const qrGuideItem = document.getElementById('footerVietqrGuideItem');
+        const qrGuideBtn = document.getElementById('footerVietqrGuideBtn');
+        const codPolicyItem = document.getElementById('footerPolicyCodItem');
+        if (codPolicyItem) codPolicyItem.hidden = !pay.codEnabled;
+        if (qrGuideItem) qrGuideItem.hidden = !(pay.vietqrEnabled && pay.bankBin && pay.bankAccountNo && pay.bankAccountName);
+        if (qrGuideBtn && !qrGuideBtn.dataset.bound) {
+            qrGuideBtn.dataset.bound = '1';
+            qrGuideBtn.addEventListener('click', () => {
+                const p = state.payment || {};
+                alert(`Hướng dẫn thanh toán VietQR:\n1. Chọn sản phẩm và bấm Đặt hàng.\n2. Chọn "Chuyển khoản VietQR" và xác nhận đơn.\n3. Quét mã QR bằng ứng dụng ngân hàng để chuyển khoản đúng số tiền và mã đơn tới ${p.bankName || 'ngân hàng của cửa hàng'} (${p.bankAccountNo || ''} - ${p.bankAccountName || ''}).`);
+            });
+        }
 
         // Check Login Session
         const token = localStorage.getItem('bestsell_token') || localStorage.getItem('token') || localStorage.getItem('bestsell_session');

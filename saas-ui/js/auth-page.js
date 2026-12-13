@@ -55,11 +55,25 @@
         setAlert('msgMfaLogin', '', '');
     }
 
+    function resolveSafeNextPath() {
+        const raw = new URLSearchParams(window.location.search).get('next') || '';
+        if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return null;
+        try {
+            const parsed = new URL(raw, window.location.origin);
+            if (parsed.origin !== window.location.origin) return null;
+            if (!parsed.pathname.startsWith('/saas-ui/')) return null;
+            return parsed.pathname + parsed.search + parsed.hash;
+        } catch {
+            return null;
+        }
+    }
+
     function finishLogin(user, alertId, message) {
         const isPlatformAdmin = user?.platformRole === 'platform_admin' || user?.role === 'platform_admin';
-        const page = isPlatformAdmin ? 'quản trị nền tảng' : 'quản lý tài khoản';
-        const path = isPlatformAdmin ? '/saas-ui/platform-admin.html' : '/saas-ui/account.html';
-        setAlert(alertId, 'ok', message + ' Đang mở trang ' + page + '…');
+        const safeNext = resolveSafeNextPath();
+        const page = safeNext ? 'trang bạn vừa mở' : (isPlatformAdmin ? 'quản trị nền tảng' : 'quản lý tài khoản');
+        const path = safeNext || (isPlatformAdmin ? '/saas-ui/platform-admin.html' : '/saas-ui/account.html');
+        setAlert(alertId, 'ok', message + ' Đang mở ' + page + '…');
         setTimeout(() => { window.location.href = path; }, 450);
     }
 
