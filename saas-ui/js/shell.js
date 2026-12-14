@@ -105,8 +105,8 @@
                         <div class="container pub-topbar-inner">
                             <div style="display:flex;align-items:center;gap:12px;">
                                 <a href="index.html" class="brand-mark">
-                                    <span class="brand-logo-box brand-logo-box--img"><img src="assets/bestsell-icon.png" alt="BestSell" class="brand-logo-img"></span>
-                                    <span>BestSell</span>
+                                    <span class="brand-logo-box brand-logo-box--img"><img src="assets/bestsell-icon.png" alt="bestsell.vn" class="brand-logo-img"></span>
+                                    <span>bestsell.vn</span>
                                     <span class="brand-tag hide-mobile">All-in-One</span>
                                 </a>
                             </div>
@@ -283,8 +283,8 @@
                 <aside class="ws-sidebar ${isPlatform ? 'platform-mode' : ''}" id="wsSidebar">
                     <div class="ws-sidebar-brand">
                         <a href="index.html" class="brand-mark" style="${isPlatform ? 'color:#ffffff;' : ''}">
-                            <span class="brand-logo-box brand-logo-box--img"><img src="${isPlatform ? 'assets/bestsell-icon-white.png' : 'assets/bestsell-icon.png'}" alt="BestSell" class="brand-logo-img"></span>
-                            <span>BestSell</span>
+                            <span class="brand-logo-box brand-logo-box--img"><img src="${isPlatform ? 'assets/bestsell-icon-white.png' : 'assets/bestsell-icon.png'}" alt="bestsell.vn" class="brand-logo-img"></span>
+                            <span>bestsell.vn</span>
                         </a>
                         <span class="pill ${isPlatform ? 'pill-proto' : 'pill-neutral'}">${isPlatform ? 'Platform' : isRealEstate ? 'Studio BĐS' : 'Tenant OS'}</span>
                     </div>
