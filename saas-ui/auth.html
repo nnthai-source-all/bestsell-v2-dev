@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Đăng nhập, Đăng ký &amp; Khôi phục tài khoản – BestSell V2</title>
+    <title>Tài khoản BestSell · Đăng nhập và đăng ký</title>
     <link rel="stylesheet" href="assets/fonts/fonts.css">
     <link rel="stylesheet" href="assets/fontawesome/css/all.min.css">
     <link rel="stylesheet" href="css/tokens.css">
@@ -31,45 +31,26 @@
         .auth-help-links { align-self: center; font-size: .85rem; }
         .auth-help-links summary { cursor: pointer; }
         .auth-help-links[open] summary { margin-bottom: 8px; }
-        .auth-brand-header { display: flex; flex-direction: column; align-items: center; text-align: center; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); }
-        .auth-brand-logo { height: 74px; width: auto; object-fit: contain; display: block; }
     </style>
+    <link rel="stylesheet" href="css/entry-pages.css">
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
 </head>
-<body>
+<body class="entry-auth">
     <div id="publicHeaderHost"></div>
 
     <main class="auth-shell">
         <div class="auth-grid">
-            <!-- MAIN EMAIL-FIRST AUTH CARD -->
-            <section class="card" style="padding:20px;min-width:0;">
-                <div class="auth-brand-header">
-                    <a href="index.html" aria-label="BestSell — Trang chủ">
-                        <img src="assets/bestsell-logo.png" alt="BestSell Since 2026" class="auth-brand-logo">
-                    </a>
-                </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-                    <span class="pill pill-live" style="font-size:0.72rem;"><i class="fa-solid fa-shield-halved"></i> Tài khoản BestSell</span>
-                    <a href="account.html" class="muted-text" style="font-size:0.78rem;font-weight:700;text-decoration:underline;">Quản lý tài khoản →</a>
-                </div>
-
-                <div class="auth-tabs" role="tablist">
+            <section class="card entry-auth-card" aria-label="Tài khoản BestSell">
+                <div class="auth-tabs" role="group" aria-label="Thao tác tài khoản">
                     <button type="button" class="auth-tab active" data-tab="login" data-switch-tab="login">Đăng nhập</button>
-                    <button type="button" class="auth-tab" data-tab="register" data-switch-tab="register">Đăng ký</button>
-                    <details class="auth-help-links"><summary>Trợ giúp tài khoản</summary>
-                    <button type="button" class="auth-tab" data-tab="verify" data-switch-tab="verify">Xác minh Email</button>
-                    <button type="button" class="auth-tab" data-tab="forgot" data-switch-tab="forgot">Quên mật khẩu</button>
-                    <button type="button" class="auth-tab" data-tab="reset" data-switch-tab="reset">Đặt lại MK</button>
-                    <button type="button" class="auth-tab" data-tab="forgot-email" data-switch-tab="forgot-email">Quên Email</button>
-                    <button type="button" class="auth-tab" data-tab="invite" data-switch-tab="invite">Nhận lời mời</button>
-                    </details>
+                    <button type="button" class="auth-tab" data-tab="register" data-switch-tab="register">Tạo tài khoản</button>
                 </div>
 
                 <!-- 1. LOGIN -->
                 <div class="auth-panel active" id="panel-login">
-                    <h1 class="h2-section" style="margin:0 0 4px;">Đăng nhập bằng Email</h1>
-                    <p class="muted-text" style="font-size:0.82rem;margin:0 0 14px;">Email là định danh đăng nhập duy nhất (Login ID). Không đăng nhập bằng tên hiển thị (Alias).</p>
+                    <h1 class="h2-section" style="margin:0 0 4px;">Đăng nhập BestSell</h1>
+                    <p class="muted-text" style="font-size:0.82rem;margin:0 0 14px;">Dùng email bạn đã đăng ký với BestSell.</p>
                     <form class="auth-form" id="loginForm">
                         <div>
                             <label class="field-label" for="loginEmail">Email đăng nhập *</label>
@@ -83,8 +64,6 @@
                         <button type="submit" class="btn btn-primary" id="btnLogin" style="min-height:44px;"><i class="fa-solid fa-right-to-bracket"></i> Đăng nhập</button>
                         <div class="auth-links">
                             <button type="button" data-switch-tab="forgot">Quên mật khẩu?</button>
-                            <button type="button" data-switch-tab="forgot-email">Quên email đăng nhập?</button>
-                            <button type="button" data-switch-tab="register">Chưa có tài khoản? Đăng ký</button>
                         </div>
                     </form>
 
@@ -109,11 +88,11 @@
 
                 <!-- 2. REGISTER -->
                 <div class="auth-panel" id="panel-register">
-                    <h2 class="h2-section" style="margin:0 0 4px;">Đăng ký tài khoản BestSell</h2>
+                    <h2 class="h2-section" style="margin:0 0 4px;">Tạo tài khoản BestSell</h2>
                     <p class="muted-text" style="font-size:0.82rem;margin:0 0 14px;">Bạn sẽ cần xác minh email để kích hoạt tài khoản.</p>
                     <form class="auth-form" id="registerForm">
                         <div>
-                            <label class="field-label" for="regEmail">Email đăng nhập (Login ID) *</label>
+                            <label class="field-label" for="regEmail">Email đăng nhập *</label>
                             <input type="email" id="regEmail" class="input" autocomplete="email" required placeholder="ban@doanhnghiep.vn">
                         </div>
                         <div>
@@ -256,7 +235,23 @@
                         <button type="submit" class="btn btn-primary" style="min-height:44px;"><i class="fa-solid fa-envelope-circle-check"></i> Xác nhận đổi email đăng nhập</button>
                     </form>
                 </div>
+                <details class="auth-help-links">
+                    <summary>Trợ giúp tài khoản</summary>
+                    <div class="entry-auth-help">
+                        <button type="button" data-switch-tab="forgot-email">Quên email đăng nhập</button>
+                        <button type="button" data-switch-tab="verify">Xác minh email</button>
+                        <button type="button" data-switch-tab="reset">Đặt lại mật khẩu bằng mã</button>
+                        <button type="button" data-switch-tab="invite">Chấp nhận lời mời vào cửa hàng</button>
+                    </div>
+                </details>
             </section>
+
+            <aside class="entry-auth-guide" aria-labelledby="entry-auth-guide-title">
+                <h2 id="entry-auth-guide-title">Không gian làm việc BestSell</h2>
+                <p>Đăng nhập để tiếp tục chỉnh sửa website, cập nhật sản phẩm và quản lý đơn hàng.</p>
+                <a href="templates.html">Khám phá website mẫu <span aria-hidden="true">↗</span></a>
+                <a href="support.html">Liên hệ hỗ trợ <span aria-hidden="true">↗</span></a>
+            </aside>
 
             <aside id="stagingOutboxPanel" hidden>
                 <div class="card" style="padding:18px;">

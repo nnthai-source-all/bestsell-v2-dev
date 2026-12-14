@@ -119,7 +119,7 @@
                                     <button type="button" class="lang-btn" data-lang="vi" data-shell-lang="vi">VI</button>
                                     <button type="button" class="lang-btn" data-lang="en" data-shell-lang="en">EN</button>
                                 </div>
-                                <a href="auth.html" id="pubAuthActionBtn" class="btn btn-secondary btn-sm hide-mobile" data-i18n="nav_login">Đăng nhập</a>
+                                <a href="auth.html" id="pubAuthActionBtn" class="btn btn-secondary btn-sm${activePage === 'home' ? '' : ' hide-mobile'}" data-i18n="nav_login">Đăng nhập</a>
                                 <span class="pill pill-proto hide-mobile" style="font-size:0.68rem;" data-i18n="status_interactive_proto">Nguyên mẫu tương tác</span>
                                 <a href="builder.html" class="btn btn-primary btn-sm hide-mobile"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>
                                 <button type="button" class="mobile-menu-toggle" data-shell-act="toggle-pub-menu" aria-label="Menu" aria-controls="pubMobileDrawer" aria-expanded="false">
@@ -463,6 +463,8 @@
             const data = await res.json();
             if (!data?.authenticated || !data.user) return;
             window.BestSellLiveAuth = data;
+            const shopAction = document.getElementById('homeShopAction');
+            if (shopAction) shopAction.href = 'commerce.html';
             const label = data.user.alias || data.user.name || data.user.email;
             const isPlatformAdmin = data.user.platformRole === 'platform_admin' || data.user.role === 'platform_admin';
             const href = isPlatformAdmin ? 'platform-admin.html' : 'account.html';

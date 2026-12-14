@@ -34,9 +34,9 @@
             currentProfile = profile;
             document.getElementById('accGuestGate').style.display = 'none';
             document.getElementById('accAuthenticatedArea').style.display = 'block';
-            document.getElementById('btnAccLogout').style.display = 'inline-flex';
+            document.getElementById('btnGoAuth').style.display = 'none';
             document.getElementById('accAuthBadge').className = 'pill pill-live';
-            document.getElementById('accAuthBadge').innerHTML = `<i class="fa-solid fa-shield-check"></i> ${esc(profile.alias || profile.email)} (${esc(profile.activeStore.role)})`;
+            document.getElementById('accAuthBadge').innerHTML = `<i class="fa-solid fa-shield-check"></i> ${esc(profile.alias || profile.email)}`;
 
             const elUid = document.getElementById('profUserId');
             const elEm = document.getElementById('profEmail');
@@ -138,7 +138,7 @@
             currentProfile = null;
             document.getElementById('accGuestGate').style.display = 'block';
             document.getElementById('accAuthenticatedArea').style.display = 'none';
-            document.getElementById('btnAccLogout').style.display = 'none';
+            document.getElementById('btnGoAuth').style.display = 'inline-flex';
             document.getElementById('accAuthBadge').className = 'pill pill-neutral';
             document.getElementById('accAuthBadge').textContent = 'Chưa đăng nhập';
         }

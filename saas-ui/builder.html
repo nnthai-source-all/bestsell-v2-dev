@@ -1788,7 +1788,19 @@
             .industry-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .industry-picker-card { padding: 14px; }
         }
-        </style>
+
+        .studio-more[open] {flex-basis:100%;line-height:3}
+        .studio-more summary {cursor:pointer}
+        .studio-canvas-subbar > div,.studio-header-card > div {min-width:0;max-width:100%}
+        .studio-canvas-subbar .lang-switch {max-width:100%;flex-wrap:wrap}
+        @media(max-width:600px){
+            #publishJourney + .card > div {flex-wrap:wrap;min-width:0}
+            #builderNextSteps,#publishJourney + .card,.studio-header-card {padding:8px!important}
+            #builderNextSteps > div:first-child {margin:0!important;flex-wrap:wrap}
+            #studioPageSelect {max-width:100%}
+            #builderStoreBadge {overflow-wrap:anywhere}
+        }
+    </style>
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
     <link rel="stylesheet" href="css/publish-journey.css">
@@ -1807,7 +1819,7 @@
                 <div class="card" style="padding:10px 16px;margin-bottom:12px;background:#ffffff;border:1px solid #cbd5e1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;box-shadow:var(--shadow-sm);">
                     <div style="display:flex;align-items:center;gap:12px;">
                         <a href="tenant-admin.html" class="btn btn-secondary btn-sm font-semibold" style="display:inline-flex;align-items:center;gap:6px;color:#1e293b;border-color:#cbd5e1;">
-                            <i class="fa-solid fa-arrow-left"></i> Về Trang quản trị Shop
+                            <i class="fa-solid fa-arrow-left"></i> Quản lý cửa hàng
                         </a>
                         <div style="height:20px;width:1px;background:#e2e8f0;"></div>
                         <span id="builderStoreBadge" style="font-size:0.85rem;font-weight:700;color:#0f172a;display:inline-flex;align-items:center;gap:6px;">
@@ -1816,13 +1828,11 @@
                     </div>
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <a href="commerce.html" class="btn btn-secondary btn-sm" style="font-size:0.82rem;font-weight:600;display:inline-flex;align-items:center;gap:6px;">
-                            <i class="fa-solid fa-box-open" style="color:#2563eb;"></i> 1. Sản phẩm &amp; Đơn hàng
+                            <i class="fa-solid fa-box-open" style="color:#2563eb;"></i> Sản phẩm và đơn hàng
                         </a>
-                        <span class="btn btn-primary btn-sm" style="font-size:0.82rem;font-weight:700;background:#2563eb;border-color:#1d4ed8;cursor:default;display:inline-flex;align-items:center;gap:6px;">
-                            <i class="fa-solid fa-pen-ruler"></i> 2. Thiết kế Website (Đang ở đây)
-                        </span>
+
                         <a href="/saas-ui/shop.html" id="builderViewLiveShopBtn" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="font-size:0.82rem;font-weight:600;display:inline-flex;align-items:center;gap:6px;">
-                            <i class="fa-solid fa-arrow-up-right-from-square" style="color:#059669;"></i> 3. Xem Website thực tế
+                            <i class="fa-solid fa-arrow-up-right-from-square" style="color:#059669;"></i> Xem cửa hàng
                         </a>
                     </div>
                 </div>
@@ -1831,13 +1841,13 @@
                 <div id="builderNextSteps" class="card" style="padding:14px 18px;margin-bottom:12px;background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid #2563eb;">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
                         <div style="display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:0.88rem;color:#0f172a;">
-                            <i class="fa-solid fa-compass" style="color:#2563eb;"></i> Lộ trình 4 bước đơn giản: Bạn cần làm gì tiếp theo?
+                            <i class="fa-solid fa-compass" style="color:#2563eb;"></i> Cách chỉnh sửa
                         </div>
                         <button type="button" class="btn btn-secondary btn-xs" data-b-act="toggle-next-steps" style="font-size:0.75rem;padding:3px 8px;">
-                            <i class="fa-solid fa-chevron-up" id="iconNextStepsToggle"></i> <span id="textNextStepsToggle">Thu gọn</span>
+                            <i class="fa-solid fa-chevron-down" id="iconNextStepsToggle"></i> <span id="textNextStepsToggle">Xem hướng dẫn</span>
                         </button>
                     </div>
-                    <div id="guidedNextStepsBody" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:10px;">
+                    <div id="guidedNextStepsBody" style="display:none;grid-template-columns:repeat(auto-fit, minmax(210px, 1fr));gap:10px;">
                         <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
                             <div style="font-size:0.72rem;font-weight:700;color:#2563eb;margin-bottom:3px;"><i class="fa-solid fa-1"></i>. CHỈNH SỬA KHỐI</div>
                             <div style="font-size:0.8rem;font-weight:700;color:#1e293b;margin-bottom:2px;">Bấm trực tiếp vào khối</div>
@@ -1850,7 +1860,7 @@
                         </div>
                         <div style="background:#ffffff;border:1px solid #059669;border-radius:8px;padding:10px 12px;">
                             <div style="font-size:0.72rem;font-weight:700;color:#059669;margin-bottom:3px;"><i class="fa-solid fa-3"></i>. ĐƯA LÊN MẶT TIỀN</div>
-                            <div style="font-size:0.8rem;font-weight:700;color:#1e293b;margin-bottom:2px;">Bấm "Xuất bản ra Website"</div>
+                            <div style="font-size:0.8rem;font-weight:700;color:#1e293b;margin-bottom:2px;">Bấm "Xuất bản"</div>
                             <div style="font-size:0.74rem;color:#64748b;line-height:1.35;">Nhấn nút xanh lá ở góc trên để cập nhật ngay nội dung ra website thật.</div>
                         </div>
                         <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
@@ -1872,7 +1882,7 @@
                             <option value="home">Trang: Trang chủ (/)</option>
                             <option value="products">Trang: Sản phẩm (/san-pham)</option>
                             <option value="about">Trang: Giới thiệu (/gioi-thieu)</option>
-                            <option value="landing">Trang: Landing CRO (/uu-dai)</option>
+                            <option value="landing">Trang đích (/uu-dai)</option>
                             <option value="contact">Trang: Liên hệ (/lien-he)</option>
                         </select>
                     </div>
@@ -1885,10 +1895,12 @@
                         <button type="button" class="btn btn-secondary btn-sm" data-b-act="open-media"><i class="fa-solid fa-images"></i> Thư viện ảnh</button>
                         <button type="button" class="btn btn-secondary btn-sm" data-studio-action data-b-studio="save"><i class="fa-solid fa-floppy-disk"></i> Lưu nháp</button>
                         <button type="button" class="btn btn-primary btn-sm" id="btnPreviewDraft" data-b-act="open-draft-preview" title="Xem trước bản nháp hiện tại của bạn (gồm các khối vừa thêm/sửa) — khác với Trang demo mẫu cố định"><i class="fa-solid fa-eye"></i> Xem bản nháp</button>
+                        <button type="button" class="btn btn-primary btn-sm" data-studio-action data-b-studio="publish" style="background:#059669;border-color:#047857;font-weight:700;" title="Đồng bộ ngay toàn bộ nội dung Hero, Header, khối trang ra Website mặt tiền"><i class="fa-solid fa-cloud-arrow-up"></i> Xuất bản ra Website</button>
+                        <details class="studio-more"><summary class="btn btn-secondary btn-sm">Nâng cao ▾</summary>
                         <button type="button" class="btn btn-secondary btn-sm" id="btnOpenExportTools" data-b-export-modal="json" title="Xem mã bản nháp JSON hoặc tải file HTML xuất thử"><i class="fa-solid fa-code"></i> HTML / JSON</button>
                         <button type="button" class="btn btn-secondary btn-sm" id="btnOpenBackupsModal" data-b-act="open-backups-modal" title="Xem lịch sử các bản sao lưu tự động và khôi phục khi đổi mẫu hoặc sửa nhầm"><i class="fa-solid fa-clock-rotate-left"></i> Lịch sử sao lưu</button>
-                        <button type="button" class="btn btn-primary btn-sm" data-studio-action data-b-studio="publish" style="background:#059669;border-color:#047857;font-weight:700;" title="Đồng bộ ngay toàn bộ nội dung Hero, Header, khối trang ra Website mặt tiền"><i class="fa-solid fa-cloud-arrow-up"></i> Xuất bản ra Website</button>
                         <button type="button" class="btn btn-secondary btn-sm" data-studio-action data-b-studio="restore">Tải bản nháp</button>
+                        </details>
                         <span id="studioFeedback" role="status" class="muted-text"></span><span id="studioDraftStatus" role="status" class="muted-text"></span>
                     </div>
                 </div>
@@ -2017,7 +2029,7 @@
                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.75rem;color:var(--text-secondary);">
                                 <div class="lang-switch" style="font-size:0.73rem;">
                                     <button type="button" class="lang-btn active" id="modeVisualEdit" data-b-canvas-mode="edit"><i class="fa-solid fa-pen-ruler"></i> Thiết kế trực quan</button>
-                                    <button type="button" class="lang-btn" id="modeLiveDemo" data-b-canvas-mode="demo" title="Xem trang demo tĩnh mẫu cố định của ngành (không chứa các khối bạn vừa thêm vào bản nháp)"><i class="fa-solid fa-globe"></i> Xem trang demo thật (mẫu cố định)</button>
+                                    <button type="button" class="lang-btn" id="modeLiveDemo" data-b-canvas-mode="demo" title="Xem trang demo tĩnh mẫu cố định của ngành (không chứa các khối bạn vừa thêm vào bản nháp)"><i class="fa-solid fa-globe"></i> Xem mẫu gốc</button>
                                 </div>
                                 <span id="vpStatusBadge" class="mono" style="font-weight:600;color:var(--text-primary);display:none;">Chế độ chỉnh sửa</span>
                                 <span id="vpScaleBadge" class="pill pill-neutral mono" style="font-size:0.68rem;padding:2px 7px;">100%</span>

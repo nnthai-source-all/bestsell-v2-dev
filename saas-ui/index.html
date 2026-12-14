@@ -10,48 +10,10 @@
     <link rel="stylesheet" href="css/tokens.css">
     <link rel="stylesheet" href="css/app.css">
     <link rel="stylesheet" href="css/home-refresh.css">
+    <link rel="stylesheet" href="css/entry-pages.css">
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
     <style>
-        .hero-section {
-            background: #ffffff;
-            border-bottom: 1px solid var(--border-color);
-            padding: 44px 0 48px;
-        }
-        .hero-h1 {
-            font-size: clamp(1.75rem, 2.75vw, 2.5rem);
-            font-weight: 800;
-            line-height: 1.18;
-            letter-spacing: -0.025em;
-            margin-bottom: 14px;
-        }
-        .hero-desc {
-            font-size: 1rem;
-            color: var(--text-secondary);
-            line-height: 1.65;
-            margin-bottom: 22px;
-            max-width: 540px;
-        }
-        .hero-cta-row {
-            display: flex;
-            gap: 12px;
-            flex-wrap: wrap;
-            margin-bottom: 18px;
-        }
-        .hero-checks {
-            display: flex;
-            gap: 12px 20px;
-            flex-wrap: wrap;
-            font-size: 0.82rem;
-            color: var(--text-muted);
-        }
-        .hero-checks i {
-            color: #059669;
-            margin-right: 5px;
-        }
-        .hero-visual {
-            position: relative;
-        }
         .demo-filter-box {
             background: #ffffff;
             border: 1px solid var(--border-color);
@@ -158,32 +120,24 @@
             color: var(--text-secondary);
         }
         @media (max-width: 768px) {
-            .hero-section { padding: 28px 0 36px; }
-            .hero-h1 { font-size: 1.65rem; }
             .demo-filter-box { padding: 12px; }
         }
     </style>
 </head>
-<body class="home-redesign">
+<body class="home-redesign entry-home">
     <div id="publicHeaderHost"></div>
 
+    <main id="main-content">
     <section class="hero-section" aria-labelledby="home-hero-title">
         <div class="container hero-split">
             <div class="home-intro">
-                <p class="home-kicker"><span aria-hidden="true"></span><span data-i18n="hero_eyebrow">Nền tảng website và bán hàng tích hợp AI</span></p>
-                <h1 class="hero-h1" id="home-hero-title" data-i18n="hero_title">Website chuyên nghiệp. Bán hàng liền mạch.</h1>
-                <p class="hero-desc" data-i18n="hero_desc">BestSell giúp doanh nghiệp thiết kế website với AI, quản lý sản phẩm và theo dõi đơn hàng trên cùng một nền tảng.</p>
+                <h1 class="hero-h1" id="home-hero-title" data-i18n="hero_title">Tạo website bán hàng. Quản lý cửa hàng ở một nơi.</h1>
+                <p class="hero-desc" data-i18n="hero_desc">Chọn mẫu theo ngành hoặc dùng AI để tạo bản nháp. Khi cửa hàng sẵn sàng, bạn có thể đăng sản phẩm, theo dõi tồn kho và xử lý đơn hàng.</p>
                 <div class="hero-cta-row">
-                    <a href="builder.html" class="home-primary" data-i18n="hero_cta_primary">Tạo website bằng AI</a>
-                    <a href="templates.html#demo-theo-nganh" class="home-secondary"><span data-i18n="hero_cta_secondary">Xem demo theo ngành</span><span aria-hidden="true">↗</span></a>
+                    <a href="templates.html" class="home-primary" data-i18n="hero_cta_primary">Chọn mẫu website</a>
+                    <a href="builder.html" class="home-secondary"><span data-i18n="hero_cta_secondary">Tạo website bằng AI</span><span aria-hidden="true">↗</span></a>
                 </div>
-                <form class="home-prompt" id="homePromptForm">
-                    <label for="homeAiPrompt" data-i18n="hero_prompt_label">Mô tả website bạn muốn tạo</label>
-                    <div class="home-prompt-row">
-                        <input type="text" id="homeAiPrompt" data-i18n-placeholder="home_prompt_example" placeholder="Ví dụ: Website bán cà phê rang xay">
-                        <button type="submit"><span data-i18n="hero_prompt_btn">Tạo từ mô tả</span><span aria-hidden="true">→</span></button>
-                    </div>
-                </form>
+
             </div>
             <figure class="home-product">
                 <img src="assets/images/bestsell-coffee-storefront.jpg" alt="" class="home-studio-image" width="1448" height="1086" fetchpriority="high">
@@ -194,27 +148,32 @@
     <section class="page-section home-features" aria-labelledby="home-features">
         <div class="container">
             <div class="home-section-heading">
-                <h2 id="home-features" class="h2-section" data-i18n="home_lower_services">Từ thiết kế website đến quản lý đơn hàng</h2>
-                <p data-i18n="home_lower_services_intro">Các công cụ bạn cần để đưa sản phẩm lên website, tiếp cận khách hàng và vận hành cửa hàng.</p>
+                <h2 id="home-features" class="h2-section" data-i18n="entry_task_heading">Bạn muốn làm gì?</h2>
             </div>
-            <div class="grid-3 home-feature-grid">
-                <article class="home-feature">
-                    <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i>
-                    <h3 data-i18n="home_lower_design">Tạo website theo ngành</h3>
-                    <p data-i18n="home_lower_design_body">Mô tả doanh nghiệp để AI đề xuất bố cục. Sau đó, tùy chỉnh từng trang theo nhận diện của bạn.</p>
-                    <a href="builder.html" class="home-text-link" data-i18n="home_lower_design_cta">Mở AI Builder</a>
+            <div class="entry-task-grid">
+                <article class="entry-task">
+                    <i class="fa-solid fa-bullhorn" aria-hidden="true"></i>
+                    <h3 data-i18n="entry_landing_title">Tạo trang bán hàng</h3>
+                    <p data-i18n="entry_landing_body">Tạo landing page để giới thiệu một sản phẩm hoặc chạy chương trình ưu đãi.</p>
+                    <a href="builder.html?page=landing" data-i18n="entry_landing_action">Mở trình tạo landing page</a>
                 </article>
-                <article class="home-feature">
-                    <i class="fa-solid fa-language" aria-hidden="true"></i>
-                    <h3 data-i18n="home_lower_content">Viết nội dung bán hàng</h3>
-                    <p data-i18n="home_lower_content_body">Soạn mô tả sản phẩm, tối ưu nội dung cho tìm kiếm và chuẩn bị bản tiếng Anh cho khách hàng quốc tế.</p>
-                    <a href="platform.html#sec-content" class="home-text-link" data-i18n="home_lower_content_cta">Khám phá AI Studio</a>
+                <article class="entry-task">
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    <h3 data-i18n="entry_builder_title">Tạo hoặc sửa website</h3>
+                    <p data-i18n="entry_builder_body">Tạo bản nháp từ mô tả, chỉnh từng trang và xem trước website.</p>
+                    <a href="builder.html" data-i18n="entry_builder_action">Mở trình tạo website</a>
                 </article>
-                <article class="home-feature">
-                    <i class="fa-solid fa-box-open" aria-hidden="true"></i>
-                    <h3 data-i18n="home_lower_operations">Quản lý bán hàng tập trung</h3>
-                    <p data-i18n="home_lower_operations_body">Quản lý sản phẩm, theo dõi tồn kho và xử lý đơn hàng từ một không gian làm việc.</p>
-                    <a href="commerce.html" class="home-text-link" data-i18n="home_lower_operations_cta">Xem công cụ bán hàng</a>
+                <article class="entry-task">
+                    <i class="fa-solid fa-store" aria-hidden="true"></i>
+                    <h3 data-i18n="entry_shop_title">Quản lý cửa hàng</h3>
+                    <p data-i18n="entry_shop_body">Đăng sản phẩm, cập nhật giá và tồn kho, xử lý đơn hàng.</p>
+                    <a id="homeShopAction" href="auth.html?next=%2Fsaas-ui%2Fcommerce.html" data-i18n="entry_shop_action">Vào quản lý cửa hàng</a>
+                </article>
+                <article class="entry-task">
+                    <i class="fa-solid fa-pen-nib" aria-hidden="true"></i>
+                    <h3 data-i18n="entry_content_title">Thử tiện ích AI</h3>
+                    <p data-i18n="entry_content_body">Thử viết mô tả sản phẩm, dịch nội dung và xem trước kết quả tìm kiếm với dữ liệu mẫu.</p>
+                    <a href="platform.html#sec-content" data-i18n="entry_content_action">Mở công cụ dùng thử</a>
                 </article>
             </div>
         </div>
@@ -252,7 +211,7 @@
 
             <div class="card-subtle" style="margin-top:18px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
                 <div style="font-size:0.82rem;color:var(--text-secondary);">
-                    <strong style="color:var(--text-primary);"><i class="fa-solid fa-layer-group" style="color:var(--primary-accent);margin-right:6px;"></i>Khám phá thêm hệ sinh thái Bất động sản:</strong>
+                    <strong style="color:var(--text-primary);"><i class="fa-solid fa-bullhorn" style="color:var(--primary-accent);margin-right:6px;"></i>Khám phá thêm hệ sinh thái Bất động sản:</strong>
                     Xem cách trình bày dự án, tra cứu căn và ước tính khoản vay trên website mẫu.
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -276,10 +235,18 @@
             </article>
             <div class="home-bottom-cta">
                 <h2 class="h2-section" data-i18n="home_lower_next">Bắt đầu với website của bạn</h2>
-                <a href="builder.html" class="home-primary" data-i18n="home_lower_start">Tạo website bằng AI</a>
+                <form class="home-prompt" id="homePromptForm">
+                    <label for="homeAiPrompt" data-i18n="hero_prompt_label">Mô tả website bạn muốn tạo</label>
+                    <div class="home-prompt-row">
+                        <input type="text" id="homeAiPrompt" data-i18n-placeholder="home_prompt_example" placeholder="Ví dụ: Website bán cà phê rang xay">
+                        <button type="submit"><span data-i18n="hero_prompt_btn">Tạo từ mô tả</span><span aria-hidden="true">→</span></button>
+                    </div>
+                </form>
             </div>
         </div>
     </section>
+
+    </main>
 
     <div id="publicFooterHost"></div>
 

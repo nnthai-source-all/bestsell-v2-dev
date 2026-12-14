@@ -1,0 +1,334 @@
+.entry-home,
+.entry-auth {
+    --entry-ink: #162c26;
+    --entry-green: #185d48;
+    --entry-border: #dce8e0;
+    --entry-surface: #f3f8f4;
+    color: var(--entry-ink);
+}
+
+.entry-home .hero-split {
+    gap: clamp(24px, 4vw, 58px);
+    padding: clamp(24px, 3.3vw, 48px);
+}
+
+.entry-home .hero-h1 {
+    font-size: clamp(2rem, 4vw, 3.85rem);
+    line-height: 1.12;
+    letter-spacing: -.045em;
+}
+
+.entry-home .hero-cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0;
+}
+
+.entry-home .hero-desc {
+    max-width: 47ch;
+}
+
+.entry-home .home-studio-image {
+    height: clamp(140px, 26vw, 360px);
+    object-fit: cover;
+}
+
+.entry-home .home-features {
+    padding-block: clamp(24px, 4vw, 48px);
+}
+
+.entry-home .home-section-heading {
+    margin-bottom: 16px;
+}
+
+.entry-task-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.entry-task {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 22px;
+    border: 1px solid var(--entry-border);
+    border-radius: 16px;
+    background: #fff;
+}
+
+.entry-task > i {
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    background: #e7f3eb;
+    color: var(--entry-green);
+}
+
+.entry-task h3,
+.entry-task p {
+    margin: 0;
+}
+
+.entry-task h3 {
+    font-size: 1.07rem;
+}
+
+.entry-task p {
+    flex-grow: 1;
+    color: #435b52;
+    line-height: 1.5;
+}
+
+.entry-task a,
+.entry-auth-guide a,
+.entry-auth .entry-auth-help button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    color: var(--entry-green);
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.entry-home .home-bottom-cta .home-prompt {
+    flex: 1 1 320px;
+    padding: 0;
+    border: 0;
+}
+
+.entry-home #demos {
+    scroll-margin-top: 110px;
+}
+
+.entry-home #pubAuthActionBtn {
+    display: inline-flex;
+    white-space: nowrap;
+}
+
+.entry-home #publicHeaderHost [data-shell-act="toggle-theme"],
+.entry-home #publicHeaderHost .pub-actions > a[href="builder.html"],
+.entry-auth #publicHeaderHost .pub-header-row-nav,
+.entry-auth #publicHeaderHost .pub-actions > a,
+.entry-auth #publicHeaderHost .pub-actions > .pill,
+.entry-auth #publicHeaderHost [data-shell-act="toggle-theme"],
+.entry-auth #publicHeaderHost [data-shell-act="toggle-pub-menu"],
+.entry-auth #publicHeaderHost .brand-tag {
+    display: none;
+}
+
+.entry-auth {
+    background: var(--entry-surface);
+}
+
+.entry-auth .auth-shell {
+    max-width: 1080px;
+    padding: clamp(24px, 5vw, 64px) 16px;
+}
+
+.entry-auth .auth-grid {
+    grid-template-columns: minmax(0, .82fr) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 18px;
+}
+
+.entry-auth-guide {
+    grid-column: 1;
+    grid-row: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    min-width: 0;
+    padding: clamp(24px, 5vw, 58px);
+    border-radius: 24px;
+    background: radial-gradient(ellipse at 100% 0%, #355e4d, transparent 75%), #142c27;
+    color: #fff;
+}
+
+.entry-auth-guide h2 {
+    margin: 0;
+    max-width: 16ch;
+    font-size: clamp(1.8rem, 3.15vw, 2.8rem);
+    line-height: 1.12;
+    letter-spacing: -.04em;
+    color: #fff;
+}
+
+.entry-auth-guide p {
+    margin: 14px 0 17px;
+    color: #d6e9df;
+}
+
+.entry-auth-guide a,
+.entry-auth-guide a:hover {
+    color: #b9f7d8;
+}
+
+.entry-auth .entry-auth-card {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    padding: clamp(20px, 4vw, 36px);
+    border: 1px solid var(--entry-border);
+    border-radius: 24px;
+}
+
+.entry-auth .auth-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 24px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--entry-surface);
+}
+
+.entry-auth .auth-tab {
+    font-size: .92rem;
+    min-height: 44px;
+    border: 1px solid transparent;
+    background: transparent;
+}
+
+.entry-auth .auth-tab.active {
+    border-color: var(--entry-border);
+    background: #fff;
+    color: var(--entry-green);
+    box-shadow: 0 1px 3px #17312616;
+}
+
+.entry-auth .input {
+    min-height: 46px;
+    font-size: 1rem;
+}
+
+.entry-auth .auth-form .btn-primary {
+    min-height: 46px;
+    background: var(--entry-green);
+    border-color: var(--entry-green);
+    color: #fff;
+}
+
+.entry-auth .auth-form .btn-primary:hover {
+    background: #124a39;
+}
+
+.entry-auth .auth-links {
+    padding-top: 0;
+}
+
+.entry-auth .auth-links button {
+    padding-left: 0;
+    color: var(--entry-green);
+}
+
+.entry-auth .auth-help-links {
+    margin-top: 15px;
+    padding-top: 12px;
+    border-top: 1px solid var(--entry-border);
+}
+
+.entry-auth .auth-help-links summary {
+    min-height: 44px;
+    padding-block: 10px;
+    font-weight: 700;
+}
+
+.entry-auth-help {
+    display: grid;
+    justify-items: start;
+}
+
+.entry-auth .entry-auth-help button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+}
+
+.entry-auth #stagingOutboxPanel {
+    grid-column: 1 / -1;
+}
+
+.entry-home :focus-visible,
+.entry-auth :focus-visible {
+    outline: 3px solid #188965;
+    outline-offset: 3px;
+}
+
+@media (max-width: 1000px) {
+    .entry-task-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 768px) {
+    .entry-auth .auth-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .entry-auth .entry-auth-card {
+        grid-column: 1;
+    }
+
+    .entry-auth-guide {
+        grid-row: 2;
+    }
+}
+
+@media (max-width: 520px) {
+    .entry-home #pubAuthActionBtn {
+        padding-inline: 8px;
+        font-size: .77rem;
+        min-height: 40px;
+    }
+
+    .entry-home .pub-topbar-inner {
+        gap: 4px;
+    }
+
+    .entry-home .pub-actions {
+        gap: 3px;
+    }
+
+    .entry-home .brand-mark {
+        font-size: 1rem;
+    }
+
+    .entry-home .brand-logo-box {
+        width: 30px;
+        height: 30px;
+    }
+
+    .entry-home .hero-cta-row > a {
+        width: 100%;
+    }
+
+    .entry-task-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 768px) {
+    .entry-auth #publicHeaderHost [data-shell-act="toggle-pub-menu"] {
+        display: none !important;
+    }
+}
+
+@media (max-width: 370px) {
+    .entry-home .pub-topbar-inner {
+        padding-inline: 8px;
+    }
+
+    .entry-home .lang-btn {
+        min-width: 36px;
+    }
+}

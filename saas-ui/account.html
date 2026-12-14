@@ -22,7 +22,10 @@
         .acc-details summary { cursor: pointer; font-weight: 700; font-size: 0.84rem; color: #1d4ed8; list-style: none; display: flex; align-items: center; gap: 6px; }
         .acc-details summary::-webkit-details-marker { display: none; }
         @media (max-width: 860px) {
-            .acc-grid { grid-template-columns: 1fr; }
+            .acc-grid { grid-template-columns: minmax(0,1fr); }
+            .acc-grid > .card {min-width:0;overflow-wrap:anywhere}
+            .acc-grid :is(input,select,button) {max-width:100%}
+            .acc-grid button {white-space:normal}
         }
 
         /* 4. Staff Management & Card Decoration - Responsive Desktop & iPhone */
@@ -266,6 +269,17 @@
                 font-size: 1.05rem;
             }
         }
+
+        #accAuthBadge,.shop-quick-nav-name {white-space:normal;overflow-wrap:anywhere}
+        .shop-quick-nav-actions > a {min-width:0}
+        @media(max-width:768px){
+            .shop-quick-nav-actions {grid-template-columns:minmax(0,1fr);gap:8px}
+            .btn-quick-subtitle {white-space:normal}
+            .btn-quick-action {padding:10px;gap:8px}
+            .shop-quick-nav-card {padding:12px}
+            .shop-quick-nav-header {flex-wrap:wrap;gap:6px;margin-bottom:10px}
+            #btnQuickBuilder {order:-1}
+        }
     </style>
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
@@ -279,8 +293,8 @@
             <main class="ws-content">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
                     <div>
-                        <h1 class="h1-page">Hồ sơ tài khoản, Đa cửa hàng &amp; Bảo mật</h1>
-                        <p class="muted-text" style="font-size:0.86rem;">Email làm định danh đăng nhập duy nhất • Tùy chỉnh Alias tiếng Việt • Chuyển đổi cửa hàng • Quản lý phiên &amp; nhật ký bảo mật.</p>
+                        <h1 class="h1-page">Tài khoản và cửa hàng</h1>
+
                     </div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                         <span class="pill pill-live" id="accAuthBadge"><i class="fa-solid fa-shield-check"></i> Đang kiểm tra phiên…</span>
@@ -320,7 +334,7 @@
                             <a id="btnQuickCommerce" href="/saas-ui/commerce.html" class="btn-quick-action btn-quick-commerce" title="Mở trang Quản lý Sản phẩm, Kho &amp; Đơn hàng">
                                 <i class="fa-solid fa-boxes-stacked btn-quick-icon"></i>
                                 <div class="btn-quick-body">
-                                    <span class="btn-quick-title">Sản phẩm &amp; Kho hàng</span>
+                                    <span class="btn-quick-title">Sản phẩm và kho hàng</span>
                                     <span class="btn-quick-subtitle">Quản lý tồn kho, danh mục &amp; cập nhật giá</span>
                                 </div>
                                 <i class="fa-solid fa-chevron-right btn-quick-arrow"></i>
@@ -340,12 +354,12 @@
                     <div class="acc-grid" style="margin-bottom:16px;">
                         <!-- 1. PROFILE & ALIAS -->
                         <section class="card">
-                            <h2 class="h3-card" style="margin:0 0 4px;">1. Hồ sơ tài khoản &amp; Tên hiển thị (Alias)</h2>
-                            <p class="muted-text" style="font-size:0.78rem;margin:0 0 12px;">User ID là bất biến. Alias hỗ trợ tiếng Việt có dấu, có thể trùng nhau và không dùng để đăng nhập.</p>
+                            <h2 class="h3-card" style="margin:0 0 4px;">1. Hồ sơ tài khoản</h2>
+                            <p class="muted-text" style="font-size:0.78rem;margin:0 0 12px;">Dùng email để đăng nhập. Tên hiển thị có thể trùng với người khác.</p>
                             <form id="profileForm" style="display:flex;flex-direction:column;gap:11px;">
                                 <div class="grid-2">
                                     <div>
-                                        <label class="field-label" for="profUserId">User ID (bất biến)</label>
+                                        <label class="field-label" for="profUserId">Mã tài khoản</label>
                                         <input type="text" id="profUserId" class="input mono" disabled>
                                     </div>
                                     <div>
@@ -354,7 +368,7 @@
                                     </div>
                                 </div>
                                 <div>
-                                    <label class="field-label" for="profAlias">Tên hiển thị / Alias (hỗ trợ tiếng Việt có dấu)</label>
+                                    <label class="field-label" for="profAlias">Tên hiển thị</label>
                                     <input type="text" id="profAlias" class="input" maxlength="80" placeholder="VD: Nguyễn Thị Minh Tâm">
                                 </div>
                                 <div class="grid-2">
@@ -399,7 +413,7 @@
 
                         <!-- 2. MULTI-STORE MEMBERSHIPS & SWITCHER -->
                         <section class="card">
-                            <h2 class="h3-card" style="margin:0 0 4px;">2. Cửa hàng &amp; Vai trò (Multi-Store)</h2>
+                            <h2 class="h3-card" style="margin:0 0 4px;">2. Cửa hàng của tôi</h2>
                             <p class="muted-text" style="font-size:0.78rem;margin:0 0 12px;">Một tài khoản có thể quản trị nhiều cửa hàng với vai trò riêng biệt và tách biệt dữ liệu tuyệt đối giữa các tenant.</p>
                             <div id="membershipsList" class="acc-list" style="margin-bottom:12px;"></div>
                             <div id="msgSwitch" class="acc-alert" role="status"></div>

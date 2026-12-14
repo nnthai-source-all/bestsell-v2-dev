@@ -20,18 +20,23 @@
     const params = new URLSearchParams(window.location.search);
     const showStagingOutbox = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) && params.get('demo') === '1';
 
-    function switchAuthTab(tab) {
+    function switchAuthTab(tab, moveFocus = false) {
         const valid = ['login', 'register', 'verify', 'forgot', 'reset', 'forgot-email', 'invite', 'email-change'];
         const target = valid.includes(tab) ? tab : 'login';
         document.querySelectorAll('.auth-tab').forEach(b => {
             const active = b.dataset.tab === target;
             b.classList.toggle('active', active);
-            b.setAttribute('aria-selected', active ? 'true' : 'false');
+            b.setAttribute('aria-pressed', String(active));
         });
         document.querySelectorAll('.auth-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + target));
         const helpDetails = document.querySelector('.auth-help-links');
-        if (helpDetails && ['verify', 'forgot', 'reset', 'forgot-email', 'invite'].includes(target)) {
-            helpDetails.open = true;
+        if (helpDetails && moveFocus) helpDetails.open = false;
+        if (moveFocus) {
+            const heading = document.querySelector('#panel-' + target + ' :is(h1, h2)');
+            if (heading) {
+                heading.tabIndex = -1;
+                heading.focus();
+            }
         }
     }
 
@@ -299,7 +304,7 @@
 
     // Bind tab switchers & action buttons cleanly without inline handlers (CSP script-src 'self' safe)
     document.querySelectorAll('[data-switch-tab]').forEach(btn => {
-        btn.addEventListener('click', () => switchAuthTab(btn.getAttribute('data-switch-tab')));
+        btn.addEventListener('click', () => switchAuthTab(btn.getAttribute('data-switch-tab'), true));
     });
     document.getElementById('btnCancelMfa')?.addEventListener('click', cancelMfaChallenge);
     document.querySelectorAll('[data-reload-outbox]').forEach(btn => {
