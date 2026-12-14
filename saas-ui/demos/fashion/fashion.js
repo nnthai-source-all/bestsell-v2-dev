@@ -121,7 +121,9 @@
     function openQuickView(product, color = product.colors[0]) {
         selection = { product, color, size: '' };
         renderQuickView();
+        byId('size-guide').open = false;
         quickView.showModal();
+        quickView.scrollTop = 0;
     }
 
     function renderQuickView() {
@@ -147,10 +149,16 @@
             const available = stock - (cart.get(key) || 0);
             const button = document.createElement('button');
             button.type = 'button';
+            const reason = stock === 0 ? 'Hết' : 'Đủ trong giỏ';
             button.textContent = label;
+            if (available <= 0) {
+                const note = document.createElement('small');
+                note.textContent = reason;
+                button.append(note);
+            }
             button.disabled = available <= 0;
             button.setAttribute('aria-pressed', String(label === size));
-            button.setAttribute('aria-label', available > 0 ? label : label + ' – hết hàng hoặc đã đủ trong giỏ');
+            button.setAttribute('aria-label', available > 0 ? label : label + ' – ' + reason);
             button.addEventListener('click', () => {
                 selection.size = label;
                 renderQuickView();
@@ -251,7 +259,11 @@
     }
     for (const button of document.querySelectorAll('[data-look-product]')) {
         const product = products.find(item => item.id === button.dataset.lookProduct);
-        if (product) button.addEventListener('click', () => openQuickView(product));
+        if (!product) continue;
+        const price = button.querySelector('span');
+        price.textContent = money.format(product.price) + ' ↗';
+        price.removeAttribute('aria-hidden');
+        button.addEventListener('click', () => openQuickView(product));
     }
     renderProducts();
     renderCart();

@@ -1,4 +1,4 @@
-:root{--paper:#f9f7f2;--ink:#211e19;--muted:#645b52;--line:#ded8cc;--accent:#874735;--serif:Georgia,'Times New Roman',serif;color-scheme:light}
+:root{--paper:#f9f7f2;--ink:#211e19;--muted:#645b52;--line:#ded8cc;--accent:#874735;--serif:'Times New Roman',serif;color-scheme:light}
 *,*::before,*::after{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
 button,a{-webkit-tap-highlight-color:transparent}
@@ -69,11 +69,11 @@ dialog::backdrop{background:#211e19a6}
 .cart-actions button{min-width:44px;padding-inline:7px}
 .cart-total{border-top:1px solid var(--line);padding-top:12px;margin-top:16px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media(max-width:720px){.wrap{width:calc(100% - 28px)}.header-row{min-height:64px}.header-row nav{display:none}.hero{margin-top:14px;min-height:0;grid-template-columns:1fr}.hero-photo{height:265px}.hero-copy{padding:25px 18px}.hero-copy>p:not(.eyebrow){margin:12px 0 18px}#collection{padding:34px 0}.collection-head{align-items:flex-start;flex-direction:column;gap:12px}.products{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 10px}.card h3{font-size:1rem}.footer{align-items:flex-start;flex-direction:column;gap:2px}.quick-layout{grid-template-columns:1fr}.quick-layout>img{height:210px}.quick-details{padding:18px}.quick-details fieldset{margin-block:8px}}
+@media(max-width:720px){.wrap{width:calc(100% - 28px)}.header-row{min-height:64px}.hero{margin-top:14px;min-height:0;grid-template-columns:1fr}.hero-photo{height:265px}.hero-copy{padding:25px 18px}.hero-copy>p:not(.eyebrow){margin:12px 0 18px}#collection{padding:34px 0}.collection-head{align-items:flex-start;flex-direction:column;gap:12px}.products{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 10px}.card h3{font-size:1rem}.footer{align-items:flex-start;flex-direction:column;gap:2px}.quick-layout{grid-template-columns:1fr}.quick-layout>img{height:210px}.quick-details{padding:18px}.quick-details fieldset{margin-block:8px}}
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 
 /* The storefront editorial layout uses separate campaign and catalog photography. */
-.site-header{background:var(--paper)}
+.site-header{background:var(--paper);position:sticky;top:0;z-index:10}
 .header-row{min-height:76px}
 .header-row nav a{padding:11px 0}
 .hero{position:relative;isolation:isolate;grid-template-columns:1fr;background:#433228;color:#fff;min-height:clamp(490px,48vw,650px);margin-top:20px;overflow:hidden}
@@ -120,3 +120,32 @@ dialog::backdrop{background:#211e19a6}
     .lookbook>img{height:auto;min-height:0;aspect-ratio:1.5}
 }
 
+
+#category-title,#collection,#lookbook{scroll-margin-top:88px}
+#lookbook-title{line-height:1.18;text-wrap:balance}
+.lookbook-items span{white-space:nowrap}
+#quick-sizes button:disabled{opacity:1;color:var(--muted);background:#eee8de}
+#quick-sizes small{display:block;font-size:.72rem;line-height:1.1;color:var(--accent);font-weight:600}
+#quick-sizes button{padding:4px 10px;min-width:44px}
+#size-guide{font-size:.875rem}
+#size-guide summary{cursor:pointer;color:var(--accent);padding:7px 0;text-decoration:underline;text-underline-offset:3px}
+#size-guide table{width:100%;text-align:center;border-collapse:collapse}
+#size-guide caption{text-align:left;color:var(--muted)}
+#size-guide :is(th,td){padding:4px;border-bottom:1px solid var(--line)}
+#quick-status{margin:4px 0 10px}
+@media(max-width:720px){
+    .header-row{flex-wrap:wrap;gap:0;padding-top:8px}
+    .header-row nav{order:3;width:100%;justify-content:space-between;gap:4px;font-size:.85rem}
+    .header-row nav a{min-height:44px}
+    #category-title,#collection,#lookbook{scroll-margin-top:108px}
+    .quick-layout>img{height:min(210px,25dvh)}
+    .quick-details{padding:12px 16px}
+    #quick-description{margin:6px 0;font-size:.9rem}
+}
+@media(max-width:720px) and (max-height:680px){
+    .quick-layout>img{height:19dvh}
+    .quick-details{padding:10px 12px;font-size:.9rem}
+    .quick-details fieldset{margin:4px 0}
+    .quick-details h2{margin-bottom:4px}
+    #quick-description{line-height:1.3}
+}
