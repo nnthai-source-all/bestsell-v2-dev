@@ -2236,6 +2236,67 @@ async function handleLogout(request, env, url = null) {
   return resp;
 }
 
+const GOOGLE_OAUTH_COOKIE_NAME = "bestsell_google_oauth";
+
+function googleOAuthToBase64Url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function googleOAuthFromBase64Url(b64u) {
+  const padded = String(b64u || "").replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(b64u || "").length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+async function hmacSha256Base64Url(secret, data) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(data));
+  return googleOAuthToBase64Url(new Uint8Array(sig));
+}
+
+function resolveSafeAuthNextPath(raw, origin) {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s || !s.startsWith("/") || s.startsWith("//")) return "";
+  try {
+    const parsed = new URL(s, origin);
+    if (parsed.origin !== origin) return "";
+    if (!parsed.pathname.startsWith("/saas-ui/")) return "";
+    return parsed.pathname + parsed.search + parsed.hash;
+  } catch {
+    return "";
+  }
+}
+
+function getGoogleOAuthConfig(env, url) {
+  const clientId = String(env?.GOOGLE_CLIENT_ID || "").trim();
+  const clientSecret = String(env?.GOOGLE_CLIENT_SECRET || "").trim();
+  const redirectUri = String(env?.GOOGLE_OAUTH_REDIRECT_URI || "").trim() || `${url.origin}/api/auth/google/callback`;
+  const tokenUrl = String(env?.GOOGLE_OAUTH_TOKEN_URL || "").trim() || "https://oauth2.googleapis.com/token";
+  const userInfoUrl = String(env?.GOOGLE_OAUTH_USERINFO_URL || "").trim() || "https://openidconnect.googleapis.com/v1/userinfo";
+  return {
+    enabled: Boolean(clientId && clientSecret),
+    clientId,
+    clientSecret,
+    redirectUri,
+    tokenUrl,
+    userInfoUrl,
+  };
+}
+
+function redirectWithCookies(location, cookies = []) {
+  const headers = new Headers({
+    Location: location,
+    "Cache-Control": "no-store",
+  });
+  for (const c of cookies) headers.append("Set-Cookie", c);
+  return new Response(null, { status: 302, headers });
+}
+
 async function handleAuthV2Routes(request, env, url) {
   if (!env?.DB) return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu.");
   const path = url.pathname;
@@ -2243,6 +2304,193 @@ async function handleAuthV2Routes(request, env, url) {
   const db = env.DB;
   const ip = requestClientIp(request, env);
   const ua = requestUserAgent(request);
+
+  if (path === "/api/auth/google/status") {
+    if (method !== "GET" && method !== "HEAD") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
+    const gcfg = getGoogleOAuthConfig(env, url);
+    return jsonResponse(200, { ok: true, enabled: gcfg.enabled });
+  }
+
+  if (path === "/api/auth/google/start") {
+    if (method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
+    const gcfg = getGoogleOAuthConfig(env, url);
+    if (!gcfg.enabled) {
+      return redirectWithCookies(`${url.origin}/saas-ui/auth.html?google_error=not_configured`);
+    }
+    const safeNext = resolveSafeAuthNextPath(url.searchParams.get("next") || "", url.origin);
+    const state = generateTokenHex(32);
+    const verifierBytes = new Uint8Array(32);
+    crypto.getRandomValues(verifierBytes);
+    const codeVerifier = googleOAuthToBase64Url(verifierBytes);
+    const challengeDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier));
+    const codeChallenge = googleOAuthToBase64Url(new Uint8Array(challengeDigest));
+    const payloadObj = {
+      state,
+      codeVerifier,
+      next: safeNext,
+      exp: Date.now() + 10 * 60 * 1000,
+    };
+    const payloadB64 = googleOAuthToBase64Url(new TextEncoder().encode(JSON.stringify(payloadObj)));
+    const sig = await hmacSha256Base64Url(gcfg.clientSecret, payloadB64);
+    const secureFlag = url.protocol === "https:" ? "; Secure" : "";
+    const oauthCookie = `${GOOGLE_OAUTH_COOKIE_NAME}=${payloadB64}.${sig}; Path=/api/auth/google; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=600`;
+
+    const googleAuthUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    googleAuthUrl.searchParams.set("client_id", gcfg.clientId);
+    googleAuthUrl.searchParams.set("redirect_uri", gcfg.redirectUri);
+    googleAuthUrl.searchParams.set("response_type", "code");
+    googleAuthUrl.searchParams.set("scope", "openid email profile");
+    googleAuthUrl.searchParams.set("state", state);
+    googleAuthUrl.searchParams.set("code_challenge", codeChallenge);
+    googleAuthUrl.searchParams.set("code_challenge_method", "S256");
+    googleAuthUrl.searchParams.set("prompt", "select_account");
+    return redirectWithCookies(googleAuthUrl.toString(), [oauthCookie]);
+  }
+
+  if (path === "/api/auth/google/callback") {
+    if (method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
+    const gcfg = getGoogleOAuthConfig(env, url);
+    const secureFlag = url.protocol === "https:" ? "; Secure" : "";
+    const clearOauthCookie = `${GOOGLE_OAUTH_COOKIE_NAME}=; Path=/api/auth/google; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=0`;
+    const failRedirect = (code) => redirectWithCookies(`${url.origin}/saas-ui/auth.html?google_error=${encodeURIComponent(code)}`, [clearOauthCookie]);
+
+    if (!gcfg.enabled) return failRedirect("not_configured");
+    if (url.searchParams.get("error")) return failRedirect("cancelled");
+
+    const code = (url.searchParams.get("code") || "").trim();
+    const returnedState = (url.searchParams.get("state") || "").trim();
+    if (!code || !returnedState) return failRedirect("invalid_callback");
+
+    const rawCookie = extractCookieByName(request, GOOGLE_OAUTH_COOKIE_NAME);
+    if (!rawCookie || !rawCookie.includes(".")) return failRedirect("state_missing");
+    const dotIdx = rawCookie.lastIndexOf(".");
+    const payloadB64 = rawCookie.slice(0, dotIdx);
+    const sig = rawCookie.slice(dotIdx + 1);
+    const expectedSig = await hmacSha256Base64Url(gcfg.clientSecret, payloadB64);
+    if (!await constantTimeEqualText(sig, expectedSig)) return failRedirect("state_mismatch");
+
+    let oauthPayload = null;
+    try {
+      oauthPayload = JSON.parse(googleOAuthFromBase64Url(payloadB64));
+    } catch {
+      return failRedirect("state_mismatch");
+    }
+    if (!oauthPayload || !oauthPayload.state || !oauthPayload.codeVerifier || Date.now() > Number(oauthPayload.exp || 0)) {
+      return failRedirect("state_expired");
+    }
+    if (!await constantTimeEqualText(returnedState, String(oauthPayload.state))) {
+      return failRedirect("state_mismatch");
+    }
+
+    // Exchange authorization code for tokens
+    let tokenData = null;
+    try {
+      const tokenBody = new URLSearchParams({
+        code,
+        client_id: gcfg.clientId,
+        client_secret: gcfg.clientSecret,
+        redirect_uri: gcfg.redirectUri,
+        grant_type: "authorization_code",
+        code_verifier: oauthPayload.codeVerifier,
+      });
+      const tokenRes = await fetch(gcfg.tokenUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: tokenBody.toString(),
+      });
+      if (!tokenRes.ok) return failRedirect("token_exchange_failed");
+      tokenData = await tokenRes.json();
+    } catch {
+      return failRedirect("token_exchange_failed");
+    }
+    if (!tokenData?.access_token) return failRedirect("token_exchange_failed");
+
+    // Fetch verified profile from Google OIDC userinfo endpoint
+    let profile = null;
+    try {
+      const userRes = await fetch(gcfg.userInfoUrl, {
+        headers: { Authorization: `Bearer ${tokenData.access_token}`, Accept: "application/json" },
+      });
+      if (!userRes.ok) return failRedirect("userinfo_failed");
+      profile = await userRes.json();
+    } catch {
+      return failRedirect("userinfo_failed");
+    }
+
+    const email = normalizeLoginEmail(profile?.email);
+    const emailVerified = profile?.email_verified === true || profile?.email_verified === "true";
+    if (!email || !emailVerified) return failRedirect("email_unverified");
+
+    const googleAlias = trimMax(profile?.name || "", 80);
+    const nowIso = new Date().toISOString();
+    const safeNext = resolveSafeAuthNextPath(oauthPayload.next || "", url.origin);
+
+    let dbUser = await db.prepare("SELECT * FROM users WHERE LOWER(email) = ? LIMIT 1").bind(email).first();
+    if (dbUser) {
+      if (dbUser.status !== "active" && dbUser.status !== "pending_verification") {
+        await logAuthEvent(db, { userId: dbUser.id, email, eventType: "LOGIN_GOOGLE_INACTIVE_BLOCKED", ip, ua, meta: { status: dbUser.status } });
+        return failRedirect("account_inactive");
+      }
+      if (dbUser.status === "pending_verification" || !dbUser.email_verified_at) {
+        await db.prepare(
+          "UPDATE users SET status = 'active', email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?"
+        ).bind(nowIso, nowIso, dbUser.id).run();
+        dbUser = { ...dbUser, status: "active", email_verified_at: dbUser.email_verified_at || nowIso };
+      }
+      if (dbUser.mfa_enabled && dbUser.mfa_secret) {
+        const { rawToken: challengeToken } = await issueSecurityToken(db, {
+          purpose: "mfa_challenge",
+          userId: dbUser.id,
+          email: dbUser.email,
+          payload: { ip, ua, provider: "google" },
+          ttlMinutes: 5,
+        });
+        await logAuthEvent(db, { userId: dbUser.id, email: dbUser.email, eventType: "MFA_CHALLENGE_ISSUED", ip, ua, meta: { provider: "google" } });
+        const mfaUrl = new URL(`${url.origin}/saas-ui/auth.html`);
+        mfaUrl.searchParams.set("mfa_challenge", challengeToken);
+        if (safeNext) mfaUrl.searchParams.set("next", safeNext);
+        return redirectWithCookies(mfaUrl.toString(), [clearOauthCookie]);
+      }
+    } else {
+      const userId = "usr-" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+      const storeId = "store-" + userId.slice(4, 12);
+      const storeName = googleAlias ? `Cửa hàng ${googleAlias}` : "Cửa hàng BestSell";
+      await db.prepare(
+        "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
+        "VALUES (?, ?, ?, '', ?, 'google_oauth_only', 'user', ?, 0, 'active', ?, ?)"
+      ).bind(userId, email, googleAlias, storeName, nowIso, nowIso, nowIso).run();
+      await db.prepare(
+        "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES (?, ?, ?, ?, 'tenant_owner', 'active', 'google_oauth', ?)"
+      ).bind(crypto.randomUUID(), userId, storeId, storeName, nowIso).run();
+      await logAuthEvent(db, { userId, email, storeId, eventType: "REGISTER_GOOGLE", ip, ua, meta: { storeName } });
+      dbUser = await db.prepare("SELECT * FROM users WHERE id = ? LIMIT 1").bind(userId).first();
+    }
+
+    const memberships = await getUserMemberships(db, dbUser.id);
+    const activeMem = memberships[0] || {
+      storeId: "personal-" + dbUser.id.slice(0, 8),
+      storeName: dbUser.organization_name || "Cửa hàng của tôi",
+      role: dbUser.platform_role === "platform_admin" ? "platform_admin" : "tenant_owner",
+    };
+    const displayName = dbUser.alias || googleAlias || dbUser.email;
+    await db.prepare(
+      "UPDATE users SET last_login_at = ?, last_login_ua = ?, last_login_ip = ?, updated_at = ? WHERE id = ?"
+    ).bind(nowIso, ua, ip, nowIso, dbUser.id).run();
+
+    const { token, sessionId } = await createSessionWithMeta(db, request, {
+      userId: dbUser.id,
+      email: dbUser.email,
+      displayName,
+      role: activeMem.role,
+      storeId: activeMem.storeId,
+      storeName: activeMem.storeName,
+    }, env);
+    await logAuthEvent(db, { userId: dbUser.id, email: dbUser.email, storeId: activeMem.storeId, eventType: "LOGIN_GOOGLE_SUCCESS", ip, ua, meta: { sessionId } });
+    const sessionCookie = `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=${SESSION_TTL_SECONDS}`;
+    const isPlatformAdmin = dbUser.platform_role === "platform_admin" || activeMem.role === "platform_admin";
+    const dest = safeNext || (isPlatformAdmin ? "/saas-ui/platform-admin.html" : "/saas-ui/account.html");
+    return redirectWithCookies(`${url.origin}${dest}`, [clearOauthCookie, sessionCookie]);
+  }
 
   if (path === "/api/auth/register") {
     if (method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");

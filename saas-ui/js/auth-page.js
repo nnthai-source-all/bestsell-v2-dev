@@ -323,7 +323,48 @@
     if (outboxPanel) outboxPanel.hidden = !showStagingOutbox;
     const tabParam = params.get('tab') || (params.get('plan') ? 'register' : 'login');
     const tokParam = params.get('token') || '';
+    const googleError = params.get('google_error') || '';
+    const mfaChallengeParam = params.get('mfa_challenge') || '';
     switchAuthTab(tabParam);
+    if (mfaChallengeParam) {
+        switchAuthTab('login');
+        pendingMfaChallengeToken = mfaChallengeParam;
+        document.getElementById('loginForm').style.display = 'none';
+        document.getElementById('mfaChallengeBox').style.display = 'flex';
+        setAlert('msgMfaLogin', 'info', 'Xác thực Google thành công. Vui lòng nhập mã 2FA (6 số) để hoàn tất đăng nhập.');
+        document.getElementById('mfaLoginCode')?.focus();
+    } else if (googleError) {
+        const googleErrMap = {
+            cancelled: 'Bạn đã hủy đăng nhập bằng Google.',
+            not_configured: 'Đăng nhập bằng Google chưa được kích hoạt trên máy chủ.',
+            email_unverified: 'Email tài khoản Google này chưa được Google xác minh.',
+            account_inactive: 'Tài khoản hiện đang bị khóa hoặc không hoạt động.',
+            state_expired: 'Phiên xác thực Google đã hết hạn. Vui lòng thử lại.',
+            state_mismatch: 'Phiên xác thực Google không hợp lệ. Vui lòng thử lại.',
+            state_missing: 'Trình duyệt không gửi lại cookie phiên Google. Vui lòng bật cookie và thử lại.',
+        };
+        setAlert('msgLogin', 'err', googleErrMap[googleError] || 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.');
+    }
+
+    (async function initGoogleOAuthButtons() {
+        try {
+            const res = await fetch('/api/auth/google/status', { credentials: 'same-origin', cache: 'no-store' });
+            if (!res.ok) return;
+            const data = await res.json().catch(() => ({}));
+            if (!data.enabled) return;
+            const safeNext = resolveSafeNextPath();
+            const startHref = '/api/auth/google/start' + (safeNext ? ('?next=' + encodeURIComponent(safeNext)) : '');
+            for (const wrapId of ['googleLoginWrap', 'googleRegisterWrap']) {
+                const wrap = document.getElementById(wrapId);
+                if (wrap) wrap.hidden = false;
+            }
+            for (const btnId of ['btnGoogleLogin', 'btnGoogleRegister']) {
+                const btn = document.getElementById(btnId);
+                if (btn) btn.href = startHref;
+            }
+        } catch {}
+    })();
+
     if (tokParam) {
         if (tabParam === 'verify') {
             document.getElementById('verifyToken').value = tokParam;

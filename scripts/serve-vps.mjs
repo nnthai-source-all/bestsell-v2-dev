@@ -223,6 +223,9 @@ const baseEnv = {
   BESTSELL_EMAIL_RELAY_URL: process.env.BESTSELL_EMAIL_RELAY_URL || '',
   BESTSELL_EMAIL_RELAY_TOKEN: process.env.BESTSELL_EMAIL_RELAY_TOKEN || '',
   BANK_WEBHOOK_API_KEY: process.env.BANK_WEBHOOK_API_KEY || process.env.SEPAY_WEBHOOK_API_KEY || '',
+  GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || '',
+  GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || '',
+  GOOGLE_OAUTH_REDIRECT_URI: process.env.GOOGLE_OAUTH_REDIRECT_URI || '',
 };
 
 const SAFE_HOST_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?$/;

@@ -33,6 +33,12 @@
         .auth-help-links[open] summary { margin-bottom: 8px; }
         .auth-brand-header { display: flex; flex-direction: column; align-items: center; text-align: center; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); }
         .auth-brand-logo { height: 74px; width: auto; object-fit: contain; display: block; }
+        .auth-oauth-wrap[hidden] { display: none !important; }
+        .auth-oauth-wrap { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+        .btn-google-oauth { display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; border-radius: 10px; border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a; font-weight: 700; font-size: 0.9rem; text-decoration: none; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; }
+        .btn-google-oauth:hover { background: #f8fafc; border-color: #94a3b8; box-shadow: 0 2px 6px rgba(15,23,42,0.06); }
+        .auth-oauth-divider { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 0.76rem; }
+        .auth-oauth-divider::before, .auth-oauth-divider::after { content: ''; flex: 1; height: 1px; background: var(--border-color); }
     </style>
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
@@ -70,6 +76,13 @@
                 <div class="auth-panel active" id="panel-login">
                     <h1 class="h2-section" style="margin:0 0 4px;">Đăng nhập bằng Email</h1>
                     <p class="muted-text" style="font-size:0.82rem;margin:0 0 14px;">Email là định danh đăng nhập duy nhất (Login ID). Không đăng nhập bằng tên hiển thị (Alias).</p>
+                    <div class="auth-oauth-wrap" id="googleLoginWrap" hidden>
+                        <a href="/api/auth/google/start" class="btn-google-oauth" id="btnGoogleLogin">
+                            <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59a14.5 14.5 0 0 1 0-9.18l-7.98-6.19a24.0 24.0 0 0 0 0 21.56l7.98-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+                            <span>Tiếp tục với Google</span>
+                        </a>
+                        <div class="auth-oauth-divider">hoặc đăng nhập bằng Email</div>
+                    </div>
                     <form class="auth-form" id="loginForm">
                         <div>
                             <label class="field-label" for="loginEmail">Email đăng nhập *</label>
@@ -111,6 +124,13 @@
                 <div class="auth-panel" id="panel-register">
                     <h2 class="h2-section" style="margin:0 0 4px;">Đăng ký tài khoản BestSell</h2>
                     <p class="muted-text" style="font-size:0.82rem;margin:0 0 14px;">Bạn sẽ cần xác minh email để kích hoạt tài khoản.</p>
+                    <div class="auth-oauth-wrap" id="googleRegisterWrap" hidden>
+                        <a href="/api/auth/google/start" class="btn-google-oauth" id="btnGoogleRegister">
+                            <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59a14.5 14.5 0 0 1 0-9.18l-7.98-6.19a24.0 24.0 0 0 0 0 21.56l7.98-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+                            <span>Đăng ký nhanh với Google</span>
+                        </a>
+                        <div class="auth-oauth-divider">hoặc đăng ký bằng Email</div>
+                    </div>
                     <form class="auth-form" id="registerForm">
                         <div>
                             <label class="field-label" for="regEmail">Email đăng nhập (Login ID) *</label>
