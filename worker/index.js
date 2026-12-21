@@ -3771,7 +3771,29 @@ function generateVietQrUrl({ amountVnd, transferCode, bank = BANK_CONFIG_DEFAULT
   return `https://img.vietqr.io/image/${bank.bankName}-${bank.accountNumber}-compact2.png?amount=${amountVnd}&addInfo=${encCode}&accountName=${encHolder}`;
 }
 
-async function ensureBillingInvoicesTable(db) {
+class BillingUnavailableError extends Error {
+  constructor(operation, cause, tenantId = null) {
+    super("BILLING_UNAVAILABLE");
+    this.name = "BillingUnavailableError";
+    this.operation = operation;
+    this.tenantId = tenantId;
+    this.cause = cause;
+    this.logged = false;
+  }
+}
+
+function billingUnavailableResponse(err, operation, tenantId = null) {
+  if (!(err instanceof BillingUnavailableError) || !err.logged) {
+    const op = (err instanceof BillingUnavailableError && err.operation) ? err.operation : operation;
+    const tid = tenantId || (err instanceof BillingUnavailableError ? err.tenantId : null);
+    const cause = (err instanceof BillingUnavailableError && err.cause !== undefined) ? err.cause : err;
+    console.error(`[billing] ${op} failed` + (tid ? ` (tenant=${tid})` : ""), cause);
+    if (err instanceof BillingUnavailableError) err.logged = true;
+  }
+  return errorResponse(503, "BILLING_UNAVAILABLE", "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau.");
+}
+
+async function ensureBillingInvoicesTable(db, tenantId = null) {
   if (!db) return;
   try {
     await db.prepare(
@@ -3818,13 +3840,16 @@ async function ensureBillingInvoicesTable(db) {
       ")"
     ).run();
   } catch (err) {
-    console.error("[billing_invoices] Table auto-migration error:", err);
+    console.error("[billing_invoices] Table auto-migration error" + (tenantId ? ` (tenant=${tenantId})` : "") + ":", err);
+    const wrapped = new BillingUnavailableError("ensureBillingInvoicesTable", err, tenantId);
+    wrapped.logged = true;
+    throw wrapped;
   }
 }
 
 async function getTenantCreditBalances(db, tenantId) {
   if (!db || !tenantId) return { planCreditsRemaining: 0, planCreditsAllowance: 0, topupCreditsRemaining: 0, planResetDate: null };
-  await ensureBillingInvoicesTable(db);
+  await ensureBillingInvoicesTable(db, tenantId);
   const entitlements = await getTenantEntitlements(db, tenantId);
   if (PLAN_CATALOG[entitlements.planTier]?.monthlyCredits) {
     const history = await db.prepare("SELECT tenant_id,approved_at,duration_months,plan_tier FROM billing_invoices " +
@@ -3836,7 +3861,7 @@ async function getTenantCreditBalances(db, tenantId) {
       await db.batch(monthlyGrantStatements(db, tenantId, entitlements.planTier, now.toISOString()));
     }
   }
-  const row = await db.prepare("SELECT * FROM tenant_credit_balances WHERE tenant_id = ? LIMIT 1").bind(tenantId).first().catch(() => null);
+  const row = await db.prepare("SELECT * FROM tenant_credit_balances WHERE tenant_id = ? LIMIT 1").bind(tenantId).first();
   if (!row) {
     return { planCreditsRemaining: 0, planCreditsAllowance: 0, topupCreditsRemaining: 0, planResetDate: null };
   }
@@ -3850,7 +3875,7 @@ async function getTenantCreditBalances(db, tenantId) {
 
 async function grantTenantCredits(db, tenantId, creditsGrant, walletTarget = "topup") {
   if (!db || !tenantId || !creditsGrant) return;
-  await ensureBillingInvoicesTable(db);
+  await ensureBillingInvoicesTable(db, tenantId);
   const now = new Date().toISOString();
   if (walletTarget === "plan") {
     await db.prepare(
@@ -4121,7 +4146,11 @@ async function handlePlatformAdminRoutes(request, env, url) {
       for (const r of oc.results || []) orderCounts.set(r.store_id, Number(r.cnt || 0));
     } catch {}
     if (!results.length) return jsonResponse(200, { ok: true, count: 0, tenants: [] });
-    await ensureBillingInvoicesTable(db);
+    try {
+      await ensureBillingInvoicesTable(db);
+    } catch (err) {
+      if (!(err instanceof BillingUnavailableError)) throw err;
+    }
     const ids = results.map(row => row.storeId);
     const history = await db.prepare(
       "SELECT tenant_id,plan_tier,amount_vnd,duration_months,approved_at FROM billing_invoices " +
@@ -4426,7 +4455,11 @@ async function handlePlatformAdminRoutes(request, env, url) {
 
   if (path === "/api/platform/reconciliation/invoices") {
     if (method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
-    await ensureBillingInvoicesTable(db);
+    try {
+      await ensureBillingInvoicesTable(db);
+    } catch (err) {
+      if (!(err instanceof BillingUnavailableError)) throw err;
+    }
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
     const statusFilter = (url.searchParams.get("status") || "all").trim().toLowerCase();
 
@@ -4472,7 +4505,12 @@ async function handlePlatformAdminRoutes(request, env, url) {
 
   if (path === "/api/platform/reconciliation/approve" || path === "/api/platform/reconciliation/manual-match") {
     if (method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
-    await ensureBillingInvoicesTable(db);
+    try {
+      await ensureBillingInvoicesTable(db);
+    } catch (err) {
+      if (err instanceof BillingUnavailableError) return billingUnavailableResponse(err, "platformReconciliationWrite");
+      throw err;
+    }
     const body = await request.json().catch(() => ({}));
     const invoiceId = String(body.invoiceId || "").trim();
     const bankRefCode = String(body.bankRefCode || "").trim();
@@ -4540,7 +4578,12 @@ async function handlePlatformAdminRoutes(request, env, url) {
 
   if (path === "/api/platform/reconciliation/flag-review") {
     if (method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
-    await ensureBillingInvoicesTable(db);
+    try {
+      await ensureBillingInvoicesTable(db);
+    } catch (err) {
+      if (err instanceof BillingUnavailableError) return billingUnavailableResponse(err, "platformReconciliationFlagReview");
+      throw err;
+    }
     const body = await request.json().catch(() => ({}));
     const invoiceId = String(body.invoiceId || "").trim();
     const reason = String(body.reason || body.note || "").trim();
@@ -4560,7 +4603,12 @@ async function handleBillingRoutes(request, env, url) {
   const db = env.DB;
   const path = url.pathname;
   const method = request.method.toUpperCase();
-  await ensureBillingInvoicesTable(db);
+  try {
+    await ensureBillingInvoicesTable(db);
+  } catch (err) {
+    if (err instanceof BillingUnavailableError) return billingUnavailableResponse(err, "handleBillingRoutes");
+    throw err;
+  }
 
   // Bank Webhook for SePay / Casso / MBBank integration (authenticated by API key / secret header)
   if (path === "/api/billing/webhook" || path === "/api/billing/webhook/sepay" || path === "/api/billing/webhook/casso") {
@@ -4720,7 +4768,12 @@ async function handleBillingRoutes(request, env, url) {
 
   if (path === "/api/billing/overview") {
     if (method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
-    const credits = await getTenantCreditBalances(db, tenantId);
+    let credits;
+    try {
+      credits = await getTenantCreditBalances(db, tenantId);
+    } catch (err) {
+      return billingUnavailableResponse(err, "getTenantCreditBalances", tenantId);
+    }
     const entitlements = await getTenantEntitlements(db, tenantId);
     const trial = await loadBillingTrial(db, tenantId, entitlements.planTier);
     const term = trial.paidTerm;
@@ -4831,7 +4884,12 @@ async function handleBillingRoutes(request, env, url) {
     const id = path.slice("/api/billing/invoices/".length, -"/status".length);
     const invoice = await db.prepare("SELECT * FROM billing_invoices WHERE id = ? AND tenant_id = ? LIMIT 1").bind(id, tenantId).first();
     if (!invoice) return errorResponse(404, "NOT_FOUND", "Không tìm thấy phiếu thanh toán.");
-    const credits = await getTenantCreditBalances(db, tenantId);
+    let credits;
+    try {
+      credits = await getTenantCreditBalances(db, tenantId);
+    } catch (err) {
+      return billingUnavailableResponse(err, "getTenantCreditBalances", tenantId);
+    }
     return jsonResponse(200, {
       ok: true,
       status: invoice.status,
