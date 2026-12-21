@@ -75,4 +75,19 @@ const d1 = createSqliteD1Adapter(db);
   assert.ok(!mapXml.includes('/sites/store-seo-1/contact'), 'Draft-only studio page must not appear in sitemap');
 }
 
+// 3. Static saas-ui pages: only the public marketing pages lose noindex, and only when SEO is enabled
+{
+  const ASSETS = { fetch: async () => new Response('<html></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' } }) };
+  const get = (env, path) => worker.fetch(new Request('https://bestsell.example' + path), env);
+  const staging = { DB: d1, CSP_MODE: 'enforce', ASSETS };
+  const prod = { ...staging, ALLOW_PUBLIC_SEO_INDEX: '1' };
+  for (const path of ['/saas-ui/index.html', '/saas-ui/pricing.html', '/saas-ui/templates.html', '/saas-ui/showcase.html']) {
+    assert.equal((await get(staging, path)).headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' must stay noindex on staging');
+    assert.equal((await get(prod, path)).headers.get('X-Robots-Tag'), null, path + ' must be indexable when SEO is enabled');
+  }
+  for (const path of ['/saas-ui/auth.html', '/saas-ui/builder.html', '/saas-ui/tenant-admin.html', '/saas-ui/platform-admin.html', '/saas-ui/js/app.js']) {
+    assert.equal((await get(prod, path)).headers.get('X-Robots-Tag'), 'noindex, nofollow', path + ' must always stay noindex');
+  }
+}
+
 console.log('PASS: staging-safe and production /robots.txt & /sitemap.xml routes');

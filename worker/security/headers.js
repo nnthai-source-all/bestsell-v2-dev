@@ -31,6 +31,23 @@ export const ADMIN_HTML_PATHS = new Set([
   "/saas-ui/support.html",
 ]);
 
+// Trang giới thiệu tĩnh được phép lên Google khi ALLOW_PUBLIC_SEO_INDEX=1.
+// Mọi tệp tĩnh khác (trang quản trị, demo, css, js, ảnh) luôn giữ noindex.
+export const PUBLIC_INDEXABLE_HTML_PATHS = new Set([
+  "/saas-ui/index.html",
+  "/saas-ui/pricing.html",
+  "/saas-ui/templates.html",
+  "/saas-ui/showcase.html",
+]);
+
+export function staticAssetSecurityHeaders(env, pathname) {
+  const p = String(pathname || "").toLowerCase();
+  if (PUBLIC_INDEXABLE_HTML_PATHS.has(p) && !ADMIN_HTML_PATHS.has(p)) {
+    return publicPageSecurityHeaders(env);
+  }
+  return baseSecurityHeaders();
+}
+
 export function buildCspPolicy(profile) {
   if (profile === "api") {
     return "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";

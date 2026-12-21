@@ -44,6 +44,7 @@ import {
 import {
   baseSecurityHeaders,
   publicPageSecurityHeaders,
+  staticAssetSecurityHeaders,
   ADMIN_HTML_PATHS,
   buildCspPolicy,
   resolveStaticCspProfile,
@@ -5319,7 +5320,8 @@ async function handleStatic(request, env, url) {
   if (env?.ASSETS && typeof env.ASSETS.fetch === "function") {
     const assetResp = await env.ASSETS.fetch(request);
     const headers = new Headers(assetResp.headers);
-    for (const [k, v] of Object.entries(baseSecurityHeaders())) {
+    headers.delete("X-Robots-Tag");
+    for (const [k, v] of Object.entries(staticAssetSecurityHeaders(env, p))) {
       headers.set(k, v);
     }
     const ct = (headers.get("Content-Type") || "").toLowerCase();
