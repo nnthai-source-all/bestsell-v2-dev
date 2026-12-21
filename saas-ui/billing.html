@@ -11,6 +11,189 @@
     <link rel="stylesheet" href="css/plan-cards.css">
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
+    <style>
+        .bill-invoice-card {
+            display: none;
+            margin-bottom: 16px;
+            border: 2px solid #2563eb;
+            background: #f8fafc;
+            box-shadow: 0 8px 24px rgba(37, 99, 235, 0.08);
+            container-type: inline-size;
+            min-width: 0;
+        }
+        .bill-invoice-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 14px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .bill-invoice-head > div {
+            min-width: 0;
+            flex: 1 1 200px;
+        }
+        #invHeaderTitle {
+            margin: 4px 0 0;
+            overflow-wrap: anywhere;
+        }
+        .bill-steps-wrap {
+            margin-bottom: 18px;
+        }
+        .bill-steps {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 6px;
+            text-align: center;
+        }
+        .bill-step {
+            padding: 8px 6px;
+            border-radius: 8px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .bill-step-done {
+            background: #ecfdf5;
+            border: 1px solid #86efac;
+            color: #065f46;
+        }
+        .bill-step-wait {
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            color: #64748b;
+        }
+        .bill-qr-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 260px) minmax(0, 1fr);
+            gap: 20px;
+            align-items: center;
+        }
+        .bill-qr-grid > * {
+            min-width: 0;
+        }
+        .bill-qr-box {
+            text-align: center;
+            background: #fff;
+            padding: 12px;
+            border-radius: 12px;
+            border: 1px solid #cbd5e1;
+            min-width: 0;
+        }
+        .bill-qr-img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 8px;
+            display: block;
+            margin: 0 auto 8px;
+        }
+        .bill-info-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+        .bill-info-item {
+            min-width: 0;
+        }
+        .bill-amount {
+            font-size: 1.6rem;
+            font-weight: 800;
+            color: #047857;
+            white-space: nowrap;
+            line-height: 1.25;
+        }
+        .bill-copy-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 2px;
+            min-width: 0;
+        }
+        .bill-transfer-code {
+            font-size: 1.2rem;
+            font-weight: 900;
+            color: #2563eb;
+            letter-spacing: 0.5px;
+            min-width: 0;
+            flex: 0 1 auto;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
+        .bill-account-num {
+            font-size: 0.95rem;
+            min-width: 0;
+            flex: 0 1 auto;
+            overflow-wrap: anywhere;
+        }
+        .bill-copy-row .btn {
+            flex-shrink: 0;
+            white-space: nowrap;
+        }
+        .bill-entitlement {
+            display: block;
+            font-size: 0.88rem;
+            color: #1e40af;
+            overflow-wrap: anywhere;
+        }
+        .bill-actions-row {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            align-items: center;
+            padding-top: 10px;
+            border-top: 1px dashed #cbd5e1;
+        }
+        .bill-wallet-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px 10px;
+            margin-bottom: 8px;
+        }
+        #plansGrid > *,
+        #plansGrid .card {
+            min-width: 0;
+        }
+        #plansGrid .h3-card,
+        #plansGrid h3 {
+            overflow-wrap: anywhere;
+        }
+        @container (max-width: 680px) {
+            .bill-info-grid {
+                grid-template-columns: minmax(0, 1fr);
+            }
+        }
+        @container (max-width: 560px) {
+            .bill-steps {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+            .bill-qr-grid {
+                grid-template-columns: minmax(0, 1fr);
+                gap: 14px;
+            }
+            .bill-qr-box {
+                width: 100%;
+                max-width: 260px;
+                margin: 0 auto;
+            }
+            .bill-amount {
+                font-size: clamp(1.25rem, 6cqi, 1.6rem);
+            }
+            .bill-transfer-code {
+                font-size: 1.05rem;
+            }
+            #btnReportPaid {
+                width: 100%;
+                min-height: 44px;
+                justify-content: center;
+            }
+        }
+    </style>
 </head>
 <body>
     <div class="ws-layout">
@@ -50,74 +233,74 @@
                 </div>
 
                 <!-- ACTIVE VIETQR INVOICE & RECONCILIATION PROGRESS -->
-                <section id="billInvoiceCard" class="card" style="display:none;margin-bottom:16px;border:2px solid #2563eb;background:#f8fafc;box-shadow:0 8px 24px rgba(37,99,235,0.08);">
-                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid #e2e8f0;">
+                <section id="billInvoiceCard" class="card bill-invoice-card">
+                    <div class="bill-invoice-head">
                         <div>
                             <span class="pill pill-live" id="invStatusPill"><i class="fa-solid fa-clock"></i> Chờ chuyển khoản</span>
-                            <h2 class="h3-card" style="margin:4px 0 0;" id="invHeaderTitle">Phiếu thanh toán VietQR BestSell</h2>
+                            <h2 class="h3-card" id="invHeaderTitle">Phiếu thanh toán VietQR BestSell</h2>
                         </div>
                         <button type="button" class="btn btn-ghost btn-xs" id="btnCloseInvoiceCard" title="Thu nhỏ phiếu"><i class="fa-solid fa-xmark"></i> Thu gọn</button>
                     </div>
 
                     <!-- 4-STEP PROGRESS BAR -->
-                    <div style="margin-bottom:18px;">
-                        <div style="display:grid;grid-template-columns:repeat(4, minmax(0, 1fr));gap:6px;text-align:center;">
-                            <div id="stepP1" style="padding:8px 6px;border-radius:8px;background:#ecfdf5;border:1px solid #86efac;font-size:0.75rem;font-weight:700;color:#065f46;">
+                    <div class="bill-steps-wrap">
+                        <div class="bill-steps">
+                            <div id="stepP1" class="bill-step bill-step-done">
                                 <i class="fa-solid fa-file-invoice"></i> 1. Đã tạo phiếu
                             </div>
-                            <div id="stepP2" style="padding:8px 6px;border-radius:8px;background:#f1f5f9;border:1px solid #cbd5e1;font-size:0.75rem;font-weight:700;color:#64748b;">
+                            <div id="stepP2" class="bill-step bill-step-wait">
                                 <i class="fa-solid fa-paper-plane"></i> 2. Shop báo đã chuyển
                             </div>
-                            <div id="stepP3" style="padding:8px 6px;border-radius:8px;background:#f1f5f9;border:1px solid #cbd5e1;font-size:0.75rem;font-weight:700;color:#64748b;">
+                            <div id="stepP3" class="bill-step bill-step-wait">
                                 <i class="fa-solid fa-building-columns"></i> 3. BestSell xác nhận
                             </div>
-                            <div id="stepP4" style="padding:8px 6px;border-radius:8px;background:#f1f5f9;border:1px solid #cbd5e1;font-size:0.75rem;font-weight:700;color:#64748b;">
+                            <div id="stepP4" class="bill-step bill-step-wait">
                                 <i class="fa-solid fa-circle-check"></i> 4. Quyền lợi kích hoạt
                             </div>
                         </div>
                     </div>
 
                     <!-- 2-COLUMN VIETQR DETAILS -->
-                    <div style="display:grid;grid-template-columns:260px 1fr;gap:20px;align-items:center;">
-                        <div style="text-align:center;background:#fff;padding:12px;border-radius:12px;border:1px solid #cbd5e1;">
-                            <img id="invQrImage" src="" alt="VietQR MBBank" style="max-width:100%;height:auto;border-radius:8px;display:block;margin:0 auto 8px;">
+                    <div class="bill-qr-grid">
+                        <div class="bill-qr-box">
+                            <img id="invQrImage" class="bill-qr-img" src="" alt="VietQR MBBank">
                             <span class="muted-text" style="font-size:0.74rem;"><i class="fa-solid fa-mobile-screen"></i> Quét bằng mọi app Ngân hàng / Momo</span>
                         </div>
-                        <div>
-                            <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:12px;margin-bottom:14px;">
-                                <div>
+                        <div style="min-width:0;">
+                            <div class="bill-info-grid">
+                                <div class="bill-info-item">
                                     <div class="muted-text" style="font-size:0.75rem;">Số tiền thanh toán:</div>
-                                    <div id="invAmountDisplay" style="font-size:1.6rem;font-weight:800;color:#047857;">— ₫</div>
+                                    <div id="invAmountDisplay" class="bill-amount">— ₫</div>
                                 </div>
-                                <div>
+                                <div class="bill-info-item">
                                     <div class="muted-text" style="font-size:0.75rem;">Nội dung chuyển khoản (bắt buộc):</div>
-                                    <div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
-                                        <span id="invTransferCodeDisplay" class="mono" style="font-size:1.2rem;font-weight:900;color:#2563eb;letter-spacing:1px;">—</span>
+                                    <div class="bill-copy-row">
+                                        <span id="invTransferCodeDisplay" class="mono bill-transfer-code">—</span>
                                         <button type="button" class="btn btn-ghost btn-xs" id="btnCopyTransferCode" title="Sao chép"><i class="fa-regular fa-copy"></i> Copy</button>
                                     </div>
                                 </div>
-                                <div>
+                                <div class="bill-info-item">
                                     <div class="muted-text" style="font-size:0.75rem;">Ngân hàng thụ hưởng:</div>
                                     <strong style="font-size:0.88rem;">MB (Ngân hàng Quân Đội)</strong>
                                 </div>
-                                <div>
+                                <div class="bill-info-item">
                                     <div class="muted-text" style="font-size:0.75rem;">Số tài khoản thụ hưởng:</div>
-                                    <div style="display:flex;align-items:center;gap:6px;">
-                                        <strong class="mono" style="font-size:0.95rem;">0819005040</strong>
+                                    <div class="bill-copy-row">
+                                        <strong class="mono bill-account-num">0819005040</strong>
                                         <button type="button" class="btn btn-ghost btn-xs" id="btnCopyAccountNum" title="Sao chép"><i class="fa-regular fa-copy"></i> Copy</button>
                                     </div>
                                 </div>
-                                <div>
+                                <div class="bill-info-item">
                                     <div class="muted-text" style="font-size:0.75rem;">Chủ tài khoản:</div>
                                     <strong style="font-size:0.88rem;">LÊ KIM PHƯƠNG</strong>
                                 </div>
-                                <div>
+                                <div class="bill-info-item">
                                     <div class="muted-text" style="font-size:0.75rem;">Quyền lợi sẽ nhận:</div>
-                                    <strong id="invEntitlementDisplay" style="font-size:0.88rem;color:#1e40af;">—</strong>
+                                    <strong id="invEntitlementDisplay" class="bill-entitlement">—</strong>
                                 </div>
                             </div>
 
-                            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding-top:10px;border-top:1px dashed #cbd5e1;">
+                            <div class="bill-actions-row">
                                 <button type="button" class="btn btn-primary" id="btnReportPaid"><i class="fa-solid fa-paper-plane"></i> Tôi đã chuyển khoản</button>
                                 <span class="muted-text" style="font-size:0.78rem;" id="invPollingStatus"><i class="fa-solid fa-rotate fa-spin"></i> Tự động kiểm tra đối soát mỗi 5s…</span>
                             </div>
@@ -129,7 +312,7 @@
                 <div class="grid-2">
                     <!-- Wallet 1: Plan Credits -->
                     <div class="card" style="border-left:4px solid var(--primary-accent);">
-                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <div class="bill-wallet-head">
                             <span class="pill pill-proto">Ví 1: Credits theo gói thuê bao</span>
                             <span class="muted-text" style="font-size:0.78rem;">Làm mới chu kỳ: <strong id="planResetDate"></strong></span>
                         </div>
@@ -146,7 +329,7 @@
 
                     <!-- Wallet 2: Purchased Top-up Credits -->
                     <div class="card" style="border-left:4px solid #059669;">
-                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <div class="bill-wallet-head">
                             <span class="pill pill-live">Ví 2: Credits mua thêm (Top-up)</span>
                             <span class="muted-text" style="font-size:0.78rem;">Không hết hạn theo tháng</span>
                         </div>
