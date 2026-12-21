@@ -8,6 +8,8 @@
     let invoicePollId = null;
     let invoicePollInFlight = false;
     let invoicePollGeneration = 0;
+    let overviewRequestSeq = 0;
+    let lastAppliedOverviewSeq = 0;
     let pollWarningShown = false;
     let approvedToastShownForId = null;
     const DEFAULT_POLL_STATUS_HTML = '<i class="fa-solid fa-rotate fa-spin"></i> Tự động kiểm tra đối soát mỗi 5s…';
@@ -255,11 +257,99 @@
         }
     }
 
-    async function handleApprovedInvoice(approvedInvoice, expectedGen = null) {
+    function isCurrentInvoiceContext(invoiceId, expectedGen) {
+        if (typeof expectedGen !== 'number' || expectedGen !== invoicePollGeneration) return false;
+        if (!activeInvoiceData || activeInvoiceData.id !== invoiceId) return false;
+        return true;
+    }
+
+    async function fetchBillingOverview() {
+        try {
+            const data = await apiJson('/api/billing/overview');
+            if (data.ok && data.credits) {
+                return { ok: true, data, error: null };
+            }
+            return { ok: false, data, error: null };
+        } catch (error) {
+            return { ok: false, data: null, error };
+        }
+    }
+
+    function applyBillingOverviewResult(result, opts = {}) {
+        const expectedGen = opts.expectedGen;
+        const expectedInvoiceId = opts.expectedInvoiceId ?? null;
+        const preserveActiveInvoice = Boolean(opts.preserveActiveInvoice);
+        const seq = typeof opts.overviewSeq === 'number' ? opts.overviewSeq : null;
+
+        if (expectedGen !== undefined && expectedGen !== null && expectedGen !== invoicePollGeneration) {
+            return { applied: false, ok: false, activeInvoice: null };
+        }
+        if (expectedInvoiceId !== null && (!activeInvoiceData || activeInvoiceData.id !== expectedInvoiceId)) {
+            return { applied: false, ok: false, activeInvoice: null };
+        }
+        if (seq !== null && seq < lastAppliedOverviewSeq) {
+            return { applied: false, ok: false, activeInvoice: null };
+        }
+        if (seq !== null) {
+            lastAppliedOverviewSeq = seq;
+        }
+
+        if (result.ok && result.data && result.data.credits) {
+            const data = result.data;
+            serverSubscription = data.subscription;
+            serverTrial = data.trial;
+            creditsVerified = true;
+            creditsErrorMessage = '';
+            window.renderTrialNotice(serverTrial);
+            window.BestSellStore.update(st => {
+                st.credits.planRemaining = data.credits.planRemaining;
+                st.credits.planAllowance = data.credits.planAllowance;
+                st.credits.planResetDate = data.credits.planResetDate;
+                st.credits.topupRemaining = data.credits.topupRemaining;
+                if (data.subscription?.planName) {
+                    st.subscription.planName = data.subscription.planName;
+                }
+            });
+            renderBilling();
+            if (!preserveActiveInvoice && data.activeInvoice) {
+                renderInvoiceCard(data.activeInvoice);
+            }
+            return { applied: true, ok: true, activeInvoice: data.activeInvoice || null };
+        }
+
+        const error = result.error;
+        creditsVerified = false;
+        creditsErrorMessage = error?.status === 401 ? '' : 'Chưa tải được số dư';
+        renderBilling();
+        if (error) {
+            const summary = document.getElementById('planSummary');
+            if (summary) summary.querySelector('h3').textContent = error.status === 401 ? 'Đăng nhập để xem gói của cửa hàng' : 'Chưa tải được thông tin gói';
+            if (error.status === 401) {
+                const login = document.getElementById('trialLogin');
+                if (summary && login) {
+                    const link = login.cloneNode(true);
+                    link.removeAttribute('id');
+                    link.hidden = false;
+                    link.textContent = 'Đăng nhập';
+                    summary.querySelector('p').replaceChildren(link);
+                }
+            }
+        }
+        return { applied: true, ok: false, activeInvoice: null };
+    }
+
+    async function handleApprovedInvoice(approvedInvoice, expectedGen) {
         const invoiceId = approvedInvoice.id;
-        const ov = await loadBillingOverview({ preserveActiveInvoice: true });
-        if (expectedGen !== null && expectedGen !== invoicePollGeneration) return false;
-        if (activeInvoiceData && activeInvoiceData.id !== invoiceId) return false;
+        if (!isCurrentInvoiceContext(invoiceId, expectedGen)) return false;
+        const seq = ++overviewRequestSeq;
+        const rawOverview = await fetchBillingOverview();
+        const ov = applyBillingOverviewResult(rawOverview, {
+            preserveActiveInvoice: true,
+            expectedGen,
+            expectedInvoiceId: invoiceId,
+            overviewSeq: seq,
+        });
+        if (!ov.applied || !isCurrentInvoiceContext(invoiceId, expectedGen)) return false;
         if (!ov.ok) {
             if (!invoicePollTimer || invoicePollId !== invoiceId) {
                 startInvoicePolling(invoiceId);
@@ -345,12 +435,13 @@
     async function reportPaid() {
         if (!activeInvoiceData?.id) return;
         const targetId = activeInvoiceData.id;
+        const expectedGen = invoicePollGeneration;
         try {
             const res = await apiJson(`/api/billing/invoices/${encodeURIComponent(targetId)}/report-paid`, 'POST');
-            if (activeInvoiceData?.id !== targetId) return;
+            if (!isCurrentInvoiceContext(targetId, expectedGen)) return;
             if (res.ok && res.invoice) {
                 if (res.invoice.status === 'approved') {
-                    await handleApprovedInvoice(res.invoice);
+                    await handleApprovedInvoice(res.invoice, expectedGen);
                 } else {
                     renderInvoiceCard(res.invoice);
                     if (window.showToast) window.showToast('Đã gửi thông báo. Ban quản trị BestSell sẽ đối soát tiền về tài khoản MB.');
@@ -358,6 +449,7 @@
                 }
             }
         } catch (err) {
+            if (!isCurrentInvoiceContext(targetId, expectedGen)) return;
             if (window.showToast) window.showToast(err.message, 'error');
             else alert(err.message);
         }
@@ -397,52 +489,9 @@
     }
 
     async function loadBillingOverview(opts = {}) {
-        const preserveActiveInvoice = Boolean(opts && opts.preserveActiveInvoice);
-        try {
-            const data = await apiJson('/api/billing/overview');
-            if (data.ok && data.credits) {
-                serverSubscription = data.subscription;
-                serverTrial = data.trial;
-                creditsVerified = true;
-                creditsErrorMessage = '';
-                window.renderTrialNotice(serverTrial);
-                window.BestSellStore.update(st => {
-                    st.credits.planRemaining = data.credits.planRemaining;
-                    st.credits.planAllowance = data.credits.planAllowance;
-                    st.credits.planResetDate = data.credits.planResetDate;
-                    st.credits.topupRemaining = data.credits.topupRemaining;
-                    if (data.subscription?.planName) {
-                        st.subscription.planName = data.subscription.planName;
-                    }
-                });
-                renderBilling();
-                if (!preserveActiveInvoice && data.activeInvoice) {
-                    renderInvoiceCard(data.activeInvoice);
-                }
-                return { ok: true, activeInvoice: data.activeInvoice || null };
-            }
-            creditsVerified = false;
-            creditsErrorMessage = 'Chưa tải được số dư';
-            renderBilling();
-            return { ok: false, activeInvoice: null };
-        } catch (error) {
-            creditsVerified = false;
-            creditsErrorMessage = error.status === 401 ? '' : 'Chưa tải được số dư';
-            renderBilling();
-            const summary = document.getElementById('planSummary');
-            if (summary) summary.querySelector('h3').textContent = error.status === 401 ? 'Đăng nhập để xem gói của cửa hàng' : 'Chưa tải được thông tin gói';
-            if (error.status === 401) {
-                const login = document.getElementById('trialLogin');
-                if (summary && login) {
-                    const link = login.cloneNode(true);
-                    link.removeAttribute('id');
-                    link.hidden = false;
-                    link.textContent = 'Đăng nhập';
-                    summary.querySelector('p').replaceChildren(link);
-                }
-            }
-            return { ok: false, activeInvoice: null };
-        }
+        const seq = ++overviewRequestSeq;
+        const raw = await fetchBillingOverview();
+        return applyBillingOverviewResult(raw, { ...opts, overviewSeq: seq });
     }
 
     // Copy to clipboard helper

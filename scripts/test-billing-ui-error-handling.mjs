@@ -573,4 +573,233 @@ const jsonResp = (status, body) => ({
   console.log("PASS [UI-8]: P1.3 503 burst -> pending clears warning -> customer_reported -> new 503 burst -> approved+503 keeps warning until 200 verified.");
 }
 
+// ---------------------------------------------------------------------------
+// 9 & 10. 09 P1.1 (A200 & A503): overview(A) held in flight, user creates B, B approves with 445 -> releasing stale overview(A) (200 old 145 OR 503) must keep 445 in UI & store, no error, no extra toast
+// ---------------------------------------------------------------------------
+for (const staleOutcome of ["A200", "A503"]) {
+  const invA = { id: `inv_stale_${staleOutcome}_A`, transfer_code: `BS_${staleOutcome}_A`, qr_url: "https://qr.test/A", amount_vnd: 10000, credits_grant: 100, status: "pending" };
+  const invAApproved = { ...invA, status: "approved" };
+  const invB = { id: `inv_stale_${staleOutcome}_B`, transfer_code: `BS_${staleOutcome}_B`, qr_url: "https://qr.test/B", amount_vnd: 40000, credits_grant: 400, status: "pending" };
+  const invBApproved = { ...invB, status: "approved" };
+
+  let overviewCallNum = 0;
+  let releaseOverviewA = null;
+  const sb = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") {
+        overviewCallNum++;
+        if (overviewCallNum === 1) {
+          return jsonResp(200, okOverviewPayload({
+            credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 45 },
+            activeInvoice: invA,
+          }));
+        }
+        if (overviewCallNum === 2) {
+          // Held overview for A
+          await new Promise(r => { releaseOverviewA = r; });
+          if (staleOutcome === "A503") {
+            return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau." });
+          }
+          return jsonResp(200, okOverviewPayload({
+            credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 145 },
+            activeInvoice: null,
+          }));
+        }
+        // Overview for B (approved, wallet 445, no open invoice)
+        return jsonResp(200, okOverviewPayload({
+          credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 445 },
+          activeInvoice: null,
+        }));
+      }
+      if (path === "/api/billing/invoices/create") {
+        return jsonResp(200, { ok: true, invoice: invB });
+      }
+      if (path === `/api/billing/invoices/${invA.id}/status`) {
+        return jsonResp(200, { ok: true, status: "approved", invoice: invAApproved });
+      }
+      if (path === `/api/billing/invoices/${invB.id}/status`) {
+        return jsonResp(200, { ok: true, status: "approved", invoice: invBApproved });
+      }
+      return jsonResp(200, { ok: true, invoices: [] });
+    },
+  });
+  await flush();
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, invA.transfer_code);
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "45");
+
+  // 1. Trigger poll for A: status(A) approved, overview(A) held in flight
+  const tickA = [...sb.activeIntervals.values()][0].fn;
+  const pA = tickA();
+  await flush();
+  assert.equal(typeof releaseOverviewA, "function", `${staleOutcome}: overview(A) Promise must be held in flight`);
+
+  // 2. User creates B while overview(A) is still held
+  sb.getEl("selectPlanToPay").value = "pro_agency:4788000";
+  sb.getEl("btnCreatePlanInvoice").listeners.click[0]();
+  await flush();
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, invB.transfer_code);
+  assert.equal(sb.activeIntervals.size, 1);
+
+  // 3. B approves cleanly with wallet 445 and stops timer
+  const tickB = [...sb.activeIntervals.values()][0].fn;
+  await tickB();
+  await flush();
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, invB.transfer_code);
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "445");
+  assert.equal(sb.storeState.credits.topupRemaining, 445);
+  assert.equal(sb.activeIntervals.size, 0);
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("fa-circle-check"));
+  assert.equal(sb.getEl("billingBalanceError").hidden, true);
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
+
+  // 4. Release stale overview(A) -> MUST NOT overwrite 445, MUST NOT show '—' or error, MUST NOT add toast or touch timer
+  releaseOverviewA();
+  await pA;
+  await flush();
+
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, invB.transfer_code, `${staleOutcome}: card must remain B`);
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "445", `${staleOutcome}: displayed balance must stay 445`);
+  assert.equal(sb.storeState.credits.topupRemaining, 445, `${staleOutcome}: store balance must stay 445`);
+  assert.equal(sb.activeIntervals.size, 0, `${staleOutcome}: timer count must stay 0`);
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("fa-circle-check"), `${staleOutcome}: approved pill must stay`);
+  assert.equal(sb.getEl("billingBalanceError").hidden, true, `${staleOutcome}: error banner must remain hidden`);
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1, `${staleOutcome}: must not fire extra success toast`);
+}
+console.log("PASS [UI-9 & UI-10]: Stale held overview(A) returning 200 (145) or 503 after B approved (445) is discarded cleanly (UI & store keep 445, 0 timers, no error, 1 toast).");
+
+// ---------------------------------------------------------------------------
+// 11. 09 P1.2 (report503): report-paid(A) returns approved, its overview held -> poll approves A with 445 -> held overview resolves 503 -> keeps approved, 445, no warning, 0 timer, 1 toast
+// ---------------------------------------------------------------------------
+{
+  const invA = { id: "inv_rp_race_1", transfer_code: "BS_RPR_1", qr_url: "https://qr.test/RPR1", amount_vnd: 10000, credits_grant: 100, status: "pending" };
+  const invAApproved = { ...invA, status: "approved" };
+
+  let overviewCallNum = 0;
+  let releaseReportOverview = null;
+  const sb = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") {
+        overviewCallNum++;
+        if (overviewCallNum === 1) {
+          return jsonResp(200, okOverviewPayload({
+            credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 45 },
+            activeInvoice: invA,
+          }));
+        }
+        if (overviewCallNum === 2) {
+          // Held overview started by report-paid(A), resolves with 503 later
+          await new Promise(r => { releaseReportOverview = r; });
+          return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau." });
+        }
+        // Overview started by poll tick: succeeds with 445
+        return jsonResp(200, okOverviewPayload({
+          credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 445 },
+          activeInvoice: null,
+        }));
+      }
+      if (path === "/api/billing/invoices/inv_rp_race_1/report-paid") {
+        return jsonResp(200, { ok: true, invoice: invAApproved });
+      }
+      if (path === "/api/billing/invoices/inv_rp_race_1/status") {
+        return jsonResp(200, { ok: true, status: "approved", invoice: invAApproved });
+      }
+      return jsonResp(200, { ok: true, invoices: [] });
+    },
+  });
+  await flush();
+  assert.equal(sb.activeIntervals.size, 1);
+
+  // 1. User clicks reportPaid -> POST returns approved, its overview is held
+  const pReport = sb.getEl("btnReportPaid").listeners.click[0]();
+  await flush();
+  assert.equal(typeof releaseReportOverview, "function", "report-paid overview Promise must be held in flight");
+
+  // 2. Meanwhile poll tick approves A with wallet 445 and stops timer
+  const pollTick = [...sb.activeIntervals.values()][0].fn;
+  await pollTick();
+  await flush();
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "445");
+  assert.equal(sb.activeIntervals.size, 0);
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("fa-circle-check"));
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
+
+  // 3. Release report-paid's held overview returning 503 -> must be completely ignored!
+  releaseReportOverview();
+  await pReport;
+  await flush();
+
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "445", "Wallet must remain 445");
+  assert.equal(sb.storeState.credits.topupRemaining, 445, "Store must remain 445");
+  assert.equal(sb.activeIntervals.size, 0, "Must NOT restart polling timer");
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("fa-circle-check"), "Must remain approved");
+  assert.ok(sb.getEl("invPollingStatus").innerHTML.includes("Ban quản trị duyệt"), "Must NOT overwrite with warning");
+  assert.ok(!sb.getEl("invPollingStatus").innerHTML.includes("fa-triangle-exclamation"), "Must NOT show warning");
+  assert.equal(sb.getEl("billingBalanceError").hidden, true, "Must NOT show balance error banner");
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1, "Success toast count must stay 1");
+
+  console.log("PASS [UI-11]: report-paid(A) approved with held 503 overview resolving after poll verified 445 is discarded (keeps approved, 445, 0 timer, no warning, 1 toast).");
+}
+
+// ---------------------------------------------------------------------------
+// 12. 09 P1.2 (lateReport): report-paid(A) POST held returning customer_reported after poll already approved A with 445 -> keeps approved, 445, 0 timer, no warning, 1 toast
+// ---------------------------------------------------------------------------
+{
+  const invA = { id: "inv_rp_late_1", transfer_code: "BS_RPL_1", qr_url: "https://qr.test/RPL1", amount_vnd: 10000, credits_grant: 100, status: "pending" };
+  const invAReported = { ...invA, status: "customer_reported" };
+  const invAApproved = { ...invA, status: "approved" };
+
+  let overviewCallNum = 0;
+  let releaseLateReportPost = null;
+  const sb = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") {
+        overviewCallNum++;
+        return jsonResp(200, okOverviewPayload({
+          credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: overviewCallNum === 1 ? 45 : 445 },
+          activeInvoice: overviewCallNum === 1 ? invA : null,
+        }));
+      }
+      if (path === "/api/billing/invoices/inv_rp_late_1/report-paid") {
+        await new Promise(r => { releaseLateReportPost = r; });
+        return jsonResp(200, { ok: true, invoice: invAReported });
+      }
+      if (path === "/api/billing/invoices/inv_rp_late_1/status") {
+        return jsonResp(200, { ok: true, status: "approved", invoice: invAApproved });
+      }
+      return jsonResp(200, { ok: true, invoices: [] });
+    },
+  });
+  await flush();
+  assert.equal(sb.activeIntervals.size, 1);
+
+  // 1. User clicks reportPaid -> POST is held
+  const pLateReport = sb.getEl("btnReportPaid").listeners.click[0]();
+  await flush();
+  assert.equal(typeof releaseLateReportPost, "function", "report-paid POST Promise must be held in flight");
+
+  // 2. Poll approves A with wallet 445 and stops timer
+  const pollTick = [...sb.activeIntervals.values()][0].fn;
+  await pollTick();
+  await flush();
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "445");
+  assert.equal(sb.activeIntervals.size, 0);
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("fa-circle-check"));
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
+
+  // 3. Release late report-paid POST returning customer_reported -> must be completely ignored!
+  releaseLateReportPost();
+  await pLateReport;
+  await flush();
+
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "445", "Wallet must remain 445");
+  assert.equal(sb.storeState.credits.topupRemaining, 445, "Store must remain 445");
+  assert.equal(sb.activeIntervals.size, 0, "Must NOT restart polling timer");
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("fa-circle-check"), "Must NOT revert pill from approved to customer_reported");
+  assert.ok(sb.getEl("invPollingStatus").innerHTML.includes("Ban quản trị duyệt"), "Must keep approved status text");
+  assert.equal(sb.getEl("billingBalanceError").hidden, true);
+  assert.equal(sb.toasts.length, 1, "Must NOT fire extra reported or success toast");
+
+  console.log("PASS [UI-12]: Late report-paid(A) returning customer_reported after A approved (445) is discarded (keeps approved, 445, 0 timer, 1 toast).");
+}
+
 console.log("ALL BILLING UI ERROR HANDLING TESTS PASSED!");
