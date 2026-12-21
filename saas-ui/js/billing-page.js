@@ -5,6 +5,9 @@
 
     let activeInvoiceData = null;
     let invoicePollTimer = null;
+    let invoicePollInFlight = false;
+    let pollWarningShown = false;
+    let approvedToastShownForId = null;
 
     function esc(v) {
         return String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -21,6 +24,7 @@
         if (!res.ok) {
             const err = new Error(data.message || data.error || ('HTTP ' + res.status));
             err.status = res.status;
+            err.code = data.code || null;
             throw err;
         }
         return data;
@@ -38,15 +42,32 @@
 
     let serverSubscription = null;
     let serverTrial = null;
+    let creditsVerified = false;
+    let creditsErrorMessage = '';
     function renderBilling() {
         const st = window.BestSellStore.get();
-        document.getElementById('planCreditRemain').textContent = serverSubscription ? (st.credits.planRemaining || 0).toLocaleString('vi-VN') : '—';
-        document.getElementById('planAllowance').textContent = serverSubscription ? (st.credits.planAllowance ?? 0).toLocaleString('vi-VN') : '—';
-        document.getElementById('planResetDate').textContent = st.credits.planResetDate || 'Ngày 01 hàng tháng';
-        const pct = Math.min(100, Math.round(((st.credits.planRemaining || 0) / Math.max(1, st.credits.planAllowance ?? 0)) * 100));
-        document.getElementById('planCreditBar').style.width = pct + '%';
+        const showCredits = Boolean(creditsVerified && serverSubscription);
+        const planBar = document.getElementById('planCreditBar');
+        const planTrack = planBar?.parentElement;
+        const balanceErrEl = document.getElementById('billingBalanceError');
 
-        document.getElementById('topupCreditRemain').textContent = serverSubscription ? (st.credits.topupRemaining || 0).toLocaleString('vi-VN') : '—';
+        document.getElementById('planCreditRemain').textContent = showCredits ? (st.credits.planRemaining || 0).toLocaleString('vi-VN') : '—';
+        document.getElementById('planAllowance').textContent = showCredits ? (st.credits.planAllowance ?? 0).toLocaleString('vi-VN') : '—';
+        document.getElementById('planResetDate').textContent = showCredits ? (st.credits.planResetDate || 'Ngày 01 hàng tháng') : '—';
+        if (showCredits) {
+            const pct = Math.min(100, Math.round(((st.credits.planRemaining || 0) / Math.max(1, st.credits.planAllowance ?? 0)) * 100));
+            if (planTrack) planTrack.hidden = false;
+            if (planBar) planBar.style.width = pct + '%';
+        } else {
+            if (planTrack) planTrack.hidden = true;
+            if (planBar) planBar.style.width = '0%';
+        }
+        if (balanceErrEl) {
+            balanceErrEl.hidden = !creditsErrorMessage;
+            balanceErrEl.textContent = creditsErrorMessage || '';
+        }
+
+        document.getElementById('topupCreditRemain').textContent = showCredits ? (st.credits.topupRemaining || 0).toLocaleString('vi-VN') : '—';
         document.getElementById('subPlanName').textContent = serverSubscription ? st.subscription.planName : 'Đang tải';
         document.getElementById('subStatusBadge').textContent = serverSubscription ? ({ EXPIRED: 'Đã hết hạn', GRACE: 'Đang trong 14 ngày ân hạn', LEGACY_NO_EXPIRY: 'Chưa xác định kỳ hạn', ACTIVE: 'Đang hoạt động' }[serverSubscription.status] || 'Đang tải') : 'Đang tải';
         document.getElementById('subRenewDate').textContent = serverSubscription?.renewsAt ? new Date(serverSubscription.renewsAt).toLocaleDateString('vi-VN', {timeZone:'Asia/Ho_Chi_Minh'}) : 'Chưa có hạn ghi nhận';
@@ -212,32 +233,48 @@
         }
     }
 
+    function showPollWarningOnce(msg) {
+        if (pollWarningShown) return;
+        pollWarningShown = true;
+        const pollEl = document.getElementById('invPollingStatus');
+        if (pollEl) {
+            pollEl.innerHTML = `<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> ${esc(msg)}</span>`;
+        }
+    }
+
     function startInvoicePolling(invoiceId) {
         stopInvoicePolling();
+        pollWarningShown = false;
         invoicePollTimer = setInterval(async () => {
+            if (invoicePollInFlight) return;
+            invoicePollInFlight = true;
             try {
                 const res = await apiJson(`/api/billing/invoices/${encodeURIComponent(invoiceId)}/status`);
                 if (res.ok && res.invoice) {
                     if (res.invoice.status === 'approved') {
+                        const verified = await loadBillingOverview();
+                        if (!verified) {
+                            showPollWarningOnce('Chưa tải được số dư sau đối soát, đang tự động thử lại…');
+                            return;
+                        }
+                        pollWarningShown = false;
                         renderInvoiceCard(res.invoice);
-                        if (res.credits) {
-                            window.BestSellStore.update(st => {
-                                st.credits.topupRemaining = res.credits.topupCreditsRemaining;
-                                st.credits.planRemaining = res.credits.planCreditsRemaining;
-                            });
-                            renderBilling();
+                        if (approvedToastShownForId !== invoiceId) {
+                            approvedToastShownForId = invoiceId;
+                            if (window.showToast) {
+                                window.showToast('BestSell đã xác nhận tiền về và kích hoạt quyền lợi thành công!', 'success');
+                            }
                         }
-                        if (window.showToast) {
-                            window.showToast('BestSell đã xác nhận tiền về và kích hoạt quyền lợi thành công!', 'success');
-                        }
-                        await loadBillingOverview();
                         loadInvoicesHistory();
                     } else if (res.invoice.status !== activeInvoiceData?.status) {
+                        pollWarningShown = false;
                         renderInvoiceCard(res.invoice);
                     }
                 }
             } catch {
-                // silently retry
+                showPollWarningOnce('Chưa kiểm tra được trạng thái thanh toán, đang tự động thử lại…');
+            } finally {
+                invoicePollInFlight = false;
             }
         }, 5000);
     }
@@ -314,27 +351,35 @@
     async function loadBillingOverview() {
         try {
             const data = await apiJson('/api/billing/overview');
-            if (data.ok) {
+            if (data.ok && data.credits) {
                 serverSubscription = data.subscription;
                 serverTrial = data.trial;
+                creditsVerified = true;
+                creditsErrorMessage = '';
                 window.renderTrialNotice(serverTrial);
-                if (data.credits) {
-                    window.BestSellStore.update(st => {
-                        st.credits.planRemaining = data.credits.planRemaining;
-                        st.credits.planAllowance = data.credits.planAllowance;
-                        st.credits.planResetDate = data.credits.planResetDate;
-                        st.credits.topupRemaining = data.credits.topupRemaining;
-                        if (data.subscription?.planName) {
-                            st.subscription.planName = data.subscription.planName;
-                        }
-                    });
-                    renderBilling();
-                }
+                window.BestSellStore.update(st => {
+                    st.credits.planRemaining = data.credits.planRemaining;
+                    st.credits.planAllowance = data.credits.planAllowance;
+                    st.credits.planResetDate = data.credits.planResetDate;
+                    st.credits.topupRemaining = data.credits.topupRemaining;
+                    if (data.subscription?.planName) {
+                        st.subscription.planName = data.subscription.planName;
+                    }
+                });
+                renderBilling();
                 if (data.activeInvoice) {
                     renderInvoiceCard(data.activeInvoice);
                 }
+                return true;
             }
+            creditsVerified = false;
+            creditsErrorMessage = 'Chưa tải được số dư';
+            renderBilling();
+            return false;
         } catch (error) {
+            creditsVerified = false;
+            creditsErrorMessage = error.status === 401 ? '' : 'Chưa tải được số dư';
+            renderBilling();
             const summary = document.getElementById('planSummary');
             if (summary) summary.querySelector('h3').textContent = error.status === 401 ? 'Đăng nhập để xem gói của cửa hàng' : 'Chưa tải được thông tin gói';
             if (error.status === 401) {
@@ -347,6 +392,7 @@
                     summary.querySelector('p').replaceChildren(link);
                 }
             }
+            return false;
         }
     }
 
