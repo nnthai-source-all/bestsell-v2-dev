@@ -110,40 +110,47 @@
     {
       "idx": 15,
       "version": "6",
+      "when": 1795500000000,
+      "tag": "0015_add_billing_invoices",
+      "breakpoints": false
+    },
+    {
+      "idx": 16,
+      "version": "6",
       "when": 1795840000000,
       "tag": "0016_add_inventory_ledger",
       "breakpoints": false
     },
     {
-      "idx": 16,
+      "idx": 17,
       "version": "6",
       "when": 1795843200000,
       "tag": "0017_add_commerce_catalog",
       "breakpoints": false
     },
     {
-      "idx": 17,
+      "idx": 18,
       "version": "6",
       "when": 1796947200000,
       "tag": "0018_plans_entitlements_and_quotas",
       "breakpoints": false
     },
     {
-      "idx": 18,
+      "idx": 19,
       "version": "6",
       "when": 1797033600000,
       "tag": "0019_studio_backups",
       "breakpoints": false
     },
     {
-      "idx": 19,
+      "idx": 20,
       "version": "6",
       "when": 1797120000000,
       "tag": "0020_tenant_payment_settings",
       "breakpoints": false
     },
     {
-      "idx": 20,
+      "idx": 21,
       "version": "6",
       "when": 1797206400000,
       "tag": "0021_tenant_store_industry",
