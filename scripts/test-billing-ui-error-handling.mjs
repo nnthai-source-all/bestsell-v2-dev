@@ -228,12 +228,13 @@ const jsonResp = (status, body) => ({
 }
 
 // ---------------------------------------------------------------------------
-// 4. Polling: status approved -> overview 503 (no false approval, keeps polling, overlap guard) -> retry 200 (1 toast, stops timer)
+// 4. Polling: status approved -> overview 503 (no false approval, keeps polling, real slow Promise overlap guard) -> retry 200 (1 toast, stops timer)
 // ---------------------------------------------------------------------------
 {
   let overviewShouldFail = false;
   let statusApproved = false;
-  let holdOverviewResolve = null;
+  let releaseSlowOverview = null;
+  let holdNextOverview = false;
   let statusCalls = 0;
 
   const pendingInv = { id: "inv_poll_1", transfer_code: "BSPOLL01", qr_url: "https://qr.test", amount_vnd: 10000, credits_grant: 100, status: "pending" };
@@ -242,8 +243,9 @@ const jsonResp = (status, body) => ({
   const sb = createSandbox({
     fetchImpl: async (path) => {
       if (path === "/api/billing/overview") {
-        if (holdOverviewResolve) {
-          await new Promise(r => { holdOverviewResolve = r; });
+        if (holdNextOverview) {
+          holdNextOverview = false;
+          await new Promise(r => { releaseSlowOverview = r; });
         }
         if (overviewShouldFail) {
           return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau." });
@@ -276,21 +278,19 @@ const jsonResp = (status, body) => ({
   assert.ok(sb.getEl("invPollingStatus").innerHTML.includes("Chưa tải được số dư"), "Must show poll warning");
   assert.equal(sb.getEl("topupCreditRemain").textContent, "—", "Must not show unverified balance after overview 503");
 
-  // Overlap guard: while a tick is in flight, invoking pollTick again must not fire a second status call
+  // Overlap guard with real held Promise on overview: while tick 1 is awaiting overview, tick 2 must be skipped
   const callsBeforeOverlap = statusCalls;
-  let releaseOverview;
-  holdOverviewResolve = true;
-  const pSlow = new Promise(r => { releaseOverview = r; });
-  // Trigger slow tick + concurrent tick
   overviewShouldFail = false;
-  const origHold = holdOverviewResolve;
-  holdOverviewResolve = null;
-  // Instead test overlap cleanly by firing two ticks synchronously before awaiting
+  holdNextOverview = true;
   const t1 = pollTick();
+  await flush();
+  assert.equal(typeof releaseSlowOverview, "function", "Slow overview Promise must actually be held in flight");
   const t2 = pollTick();
-  await Promise.all([t1, t2]);
   await flush();
   assert.equal(statusCalls - callsBeforeOverlap, 1, "Overlapping setInterval tick must be skipped while previous tick is in flight");
+  releaseSlowOverview();
+  await Promise.all([t1, t2]);
+  await flush();
 
   // After successful retry: marked approved, timer stopped, success toast fired STRICTLY ONCE, verified balance shown
   assert.equal(sb.activeIntervals.size, 0, "Polling timer must stop after verified approval");
@@ -299,7 +299,278 @@ const jsonResp = (status, body) => ({
   assert.equal(sb.getEl("billingBalanceError").hidden, true);
   assert.ok(sb.getEl("invPollingStatus").innerHTML.includes("Ban quản trị duyệt"));
 
-  console.log("PASS [UI-4]: Polling approved -> overview 503 (deferred approval, warning, keeps retrying, overlap guard) -> retry 200 (1 toast, timer stopped, verified balance) verified.");
+  console.log("PASS [UI-4]: Polling approved -> overview 503 -> real held-Promise overlap guard -> retry 200 (1 toast, timer stopped, verified balance) verified.");
+}
+
+// ---------------------------------------------------------------------------
+// 5. P1.1 (order 1): status(A) approved while overview returns open invoice B -> keeps B's card, 1 timer for B, next tick polls status(B)
+// ---------------------------------------------------------------------------
+{
+  const invA = { id: "inv_A", transfer_code: "BS_INV_A", qr_url: "https://qr.test/A", amount_vnd: 10000, credits_grant: 100, status: "pending" };
+  const invAApproved = { ...invA, status: "approved" };
+  const invB = { id: "inv_B", transfer_code: "BS_INV_B", qr_url: "https://qr.test/B", amount_vnd: 20000, credits_grant: 200, status: "pending" };
+
+  let phase = "init";
+  const polledPaths = [];
+  const sb = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") {
+        if (phase === "init") {
+          return jsonResp(200, okOverviewPayload({ activeInvoice: invA }));
+        }
+        return jsonResp(200, okOverviewPayload({
+          credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 145 },
+          activeInvoice: invB,
+        }));
+      }
+      if (path.endsWith("/status")) {
+        polledPaths.push(path);
+        if (path.includes("inv_A")) {
+          return jsonResp(200, { ok: true, status: "approved", invoice: invAApproved });
+        }
+        if (path.includes("inv_B")) {
+          return jsonResp(200, { ok: true, status: "pending", invoice: invB });
+        }
+      }
+      return jsonResp(200, { ok: true, invoices: [] });
+    },
+  });
+  await flush();
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, "BS_INV_A");
+  assert.equal(sb.activeIntervals.size, 1);
+
+  phase = "A_approved_B_open";
+  const tickA = [...sb.activeIntervals.values()][0].fn;
+  await tickA();
+  await flush();
+
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, "BS_INV_B", "Card must display open invoice B, not overwritten by approved A");
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "145", "Wallet must still be updated after A's approval");
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
+  assert.equal(sb.activeIntervals.size, 1, "Exactly one polling timer must remain active for B");
+
+  const tickB = [...sb.activeIntervals.values()][0].fn;
+  await tickB();
+  await flush();
+  assert.equal(polledPaths[polledPaths.length - 1], "/api/billing/invoices/inv_B/status", "Next poll tick must query status(B)");
+
+  console.log("PASS [UI-5]: P1.1 (order 1) approved A while overview returns open B keeps B's card, 1 timer, and next tick polls status(B).");
+}
+
+// ---------------------------------------------------------------------------
+// 6. P1.1 (order 2) & P2.3: Real slow status(A) / overview in flight while user creates & switches to B -> stale A response discarded, B's card & 1 timer intact
+// ---------------------------------------------------------------------------
+{
+  const invA = { id: "inv_A2", transfer_code: "BS_INV_A2", qr_url: "https://qr.test/A2", amount_vnd: 10000, credits_grant: 100, status: "pending" };
+  const invA2Approved = { ...invA, status: "approved" };
+  const invB = { id: "inv_B2", transfer_code: "BS_INV_B2", qr_url: "https://qr.test/B2", amount_vnd: 30000, credits_grant: 300, status: "pending" };
+
+  let releaseSlowStatusA = null;
+  let holdStatusA = false;
+  const polledPaths = [];
+  const sb = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") {
+        return jsonResp(200, okOverviewPayload({ activeInvoice: invA }));
+      }
+      if (path === "/api/billing/invoices/create") {
+        return jsonResp(200, { ok: true, invoice: invB });
+      }
+      if (path === "/api/billing/invoices/inv_A2/status") {
+        polledPaths.push(path);
+        if (holdStatusA) {
+          holdStatusA = false;
+          await new Promise(r => { releaseSlowStatusA = r; });
+        }
+        return jsonResp(200, { ok: true, status: "approved", invoice: invA2Approved });
+      }
+      if (path === "/api/billing/invoices/inv_B2/status") {
+        polledPaths.push(path);
+        return jsonResp(200, { ok: true, status: "pending", invoice: invB });
+      }
+      return jsonResp(200, { ok: true, invoices: [] });
+    },
+  });
+  await flush();
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, "BS_INV_A2");
+  assert.equal(sb.activeIntervals.size, 1);
+
+  // Start slow status(A) tick
+  holdStatusA = true;
+  const tickA = [...sb.activeIntervals.values()][0].fn;
+  const slowTickPromise = tickA();
+  await flush();
+  assert.equal(typeof releaseSlowStatusA, "function", "status(A) Promise must be held in flight");
+
+  // While status(A) is still in flight, user creates invoice B via plan button
+  sb.getEl("selectPlanToPay").value = "pro_agency:4788000";
+  sb.getEl("btnCreatePlanInvoice").listeners.click[0]();
+  await flush();
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, "BS_INV_B2");
+  assert.equal(sb.activeIntervals.size, 1, "Timer must be replaced with 1 timer for B");
+
+  // Now resolve stale status(A) returning approved -> must be discarded!
+  releaseSlowStatusA();
+  await slowTickPromise;
+  await flush();
+
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, "BS_INV_B2", "Stale approved A must NOT overwrite B's card");
+  assert.equal(sb.activeIntervals.size, 1, "Stale approved A must NOT stop B's timer");
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 0, "Stale approved A must NOT fire approval toast after switch to B");
+
+  const tickB = [...sb.activeIntervals.values()][0].fn;
+  await tickB();
+  await flush();
+  assert.equal(polledPaths[polledPaths.length - 1], "/api/billing/invoices/inv_B2/status", "Active timer must poll status(B)");
+
+  console.log("PASS [UI-6]: P1.1 (order 2) & P2.3 real slow in-flight status(A) discarded after switching to B; B's card & 1 timer intact.");
+}
+
+// ---------------------------------------------------------------------------
+// 7. P1.2: status(A) approved -> overview 503 -> click btnReportPaid returning 200 approved while overview still 503 -> NOT marked approved, 1 timer kept -> overview 200 verifies once
+// ---------------------------------------------------------------------------
+{
+  const invA = { id: "inv_rp_1", transfer_code: "BS_RP_01", qr_url: "https://qr.test/RP", amount_vnd: 10000, credits_grant: 100, status: "pending" };
+  const invAApproved = { ...invA, status: "approved" };
+
+  let overviewFails = false;
+  let statusApproved = false;
+  const sb = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") {
+        if (overviewFails) {
+          return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau." });
+        }
+        return jsonResp(200, okOverviewPayload({
+          credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: statusApproved ? 145 : 45 },
+          activeInvoice: statusApproved ? null : invA,
+        }));
+      }
+      if (path === "/api/billing/invoices/inv_rp_1/status") {
+        return jsonResp(200, { ok: true, status: statusApproved ? "approved" : "pending", invoice: statusApproved ? invAApproved : invA });
+      }
+      if (path === "/api/billing/invoices/inv_rp_1/report-paid") {
+        return jsonResp(200, { ok: true, invoice: invAApproved });
+      }
+      return jsonResp(200, { ok: true, invoices: [] });
+    },
+  });
+  await flush();
+  assert.equal(sb.activeIntervals.size, 1);
+
+  // status(A) approved + overview 503
+  statusApproved = true;
+  overviewFails = true;
+  const pollTick = [...sb.activeIntervals.values()][0].fn;
+  await pollTick();
+  await flush();
+  assert.equal(sb.activeIntervals.size, 1);
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "—");
+
+  // User clicks "Tôi đã chuyển khoản" -> report-paid returns 200 approved, overview still 503
+  await sb.getEl("btnReportPaid").listeners.click[0]();
+  await flush();
+
+  assert.ok(!sb.getEl("invStatusPill").innerHTML.includes("Đã duyệt"), "report-paid must NOT render approved while overview is 503");
+  assert.ok(!sb.getEl("invPollingStatus").innerHTML.includes("Ban quản trị duyệt"), "Polling status must NOT claim approved while overview is 503");
+  assert.equal(sb.activeIntervals.size, 1, "Polling timer count must stay 1 for retry");
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 0, "Must not fire success toast before overview verifies");
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "—");
+
+  // Overview recovers to 200 -> next poll verifies, shows approved, fires 1 toast, stops timer
+  overviewFails = false;
+  await pollTick();
+  await flush();
+
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("Đã duyệt"), "Approved pill must render once overview returns 200");
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "145");
+  assert.equal(sb.activeIntervals.size, 0);
+  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
+
+  console.log("PASS [UI-7]: P1.2 report-paid returning 200 approved goes through overview verification; no false approval on 503, 1 timer kept, verified on 200.");
+}
+
+// ---------------------------------------------------------------------------
+// 8. P1.3: Repeated status 503 -> pending clears warning -> customer_reported -> new 503 shows 1 new warning; approved + overview 503 keeps warning until verified
+// ---------------------------------------------------------------------------
+{
+  const invBase = { id: "inv_rec_1", transfer_code: "BS_REC_1", qr_url: "https://qr.test/R", amount_vnd: 10000, credits_grant: 100, status: "pending" };
+  let statusMode = "503";
+  let overviewFails = false;
+
+  const sb = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") {
+        if (overviewFails) {
+          return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau." });
+        }
+        return jsonResp(200, okOverviewPayload({
+          credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: statusMode === "approved" ? 145 : 45 },
+          activeInvoice: statusMode === "approved" ? null : invBase,
+        }));
+      }
+      if (path === "/api/billing/invoices/inv_rec_1/status") {
+        if (statusMode === "503") {
+          return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau." });
+        }
+        return jsonResp(200, { ok: true, status: statusMode, invoice: { ...invBase, status: statusMode } });
+      }
+      return jsonResp(200, { ok: true, invoices: [] });
+    },
+  });
+  await flush();
+  const pollEl = sb.getEl("invPollingStatus");
+  const pollTick = [...sb.activeIntervals.values()][0].fn;
+
+  // Count how many times innerHTML is written to a warning
+  let warningWrites = 0;
+  let innerVal = pollEl.innerHTML;
+  Object.defineProperty(pollEl, "innerHTML", {
+    get() { return innerVal; },
+    set(v) {
+      innerVal = v;
+      if (String(v).includes("fa-triangle-exclamation")) warningWrites++;
+    },
+  });
+
+  // Burst 1: repeated 503 -> only 1 warning write
+  statusMode = "503";
+  await pollTick();
+  await pollTick();
+  assert.equal(warningWrites, 1, "Repeated 503 in same burst must write warning only once");
+  assert.ok(pollEl.innerHTML.includes("Chưa kiểm tra được trạng thái thanh toán"));
+
+  // Recovery to same status 'pending' -> warning MUST be cleared and normal auto-check text restored
+  statusMode = "pending";
+  await pollTick();
+  assert.ok(pollEl.innerHTML.includes("Tự động kiểm tra"), "Recovery to pending must restore normal polling text");
+  assert.ok(!pollEl.innerHTML.includes("fa-triangle-exclamation"), "Warning icon must be cleared on pending recovery");
+
+  // Transition to customer_reported -> normal polling text remains
+  statusMode = "customer_reported";
+  await pollTick();
+  assert.ok(pollEl.innerHTML.includes("Tự động kiểm tra"));
+  assert.ok(sb.getEl("invStatusPill").innerHTML.includes("Đã thông báo chuyển tiền"));
+
+  // Burst 2: new 503 -> 1 new warning write (total 2)
+  statusMode = "503";
+  await pollTick();
+  await pollTick();
+  assert.equal(warningWrites, 2, "New 503 burst after recovery must emit 1 new warning");
+
+  // Approved + overview 503 -> warning persists until overview returns 200
+  statusMode = "approved";
+  overviewFails = true;
+  await pollTick();
+  assert.ok(pollEl.innerHTML.includes("fa-triangle-exclamation"), "Warning must persist when approved cannot verify overview");
+  assert.equal(sb.activeIntervals.size, 1);
+
+  overviewFails = false;
+  await pollTick();
+  assert.ok(pollEl.innerHTML.includes("Ban quản trị duyệt"));
+  assert.equal(sb.activeIntervals.size, 0);
+
+  console.log("PASS [UI-8]: P1.3 503 burst -> pending clears warning -> customer_reported -> new 503 burst -> approved+503 keeps warning until 200 verified.");
 }
 
 console.log("ALL BILLING UI ERROR HANDLING TESTS PASSED!");

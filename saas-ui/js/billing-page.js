@@ -5,9 +5,12 @@
 
     let activeInvoiceData = null;
     let invoicePollTimer = null;
+    let invoicePollId = null;
     let invoicePollInFlight = false;
+    let invoicePollGeneration = 0;
     let pollWarningShown = false;
     let approvedToastShownForId = null;
+    const DEFAULT_POLL_STATUS_HTML = '<i class="fa-solid fa-rotate fa-spin"></i> Tự động kiểm tra đối soát mỗi 5s…';
 
     function esc(v) {
         return String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -219,7 +222,8 @@
                 reportBtn.className = 'btn btn-secondary';
                 reportBtn.innerHTML = '<i class="fa-solid fa-check"></i> Đã báo chuyển (Chờ MB)';
             }
-            startInvoicePolling(inv.id);
+            resetPollStatusDisplay();
+            if (!invoicePollTimer || invoicePollId !== inv.id) startInvoicePolling(inv.id);
         } else {
             setStepProgress(1);
             pill.className = 'pill pill-plan';
@@ -229,7 +233,16 @@
                 reportBtn.className = 'btn btn-primary';
                 reportBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Tôi đã chuyển khoản';
             }
-            startInvoicePolling(inv.id);
+            resetPollStatusDisplay();
+            if (!invoicePollTimer || invoicePollId !== inv.id) startInvoicePolling(inv.id);
+        }
+    }
+
+    function resetPollStatusDisplay() {
+        pollWarningShown = false;
+        const pollEl = document.getElementById('invPollingStatus');
+        if (pollEl) {
+            pollEl.innerHTML = DEFAULT_POLL_STATUS_HTML;
         }
     }
 
@@ -242,44 +255,73 @@
         }
     }
 
+    async function handleApprovedInvoice(approvedInvoice, expectedGen = null) {
+        const invoiceId = approvedInvoice.id;
+        const ov = await loadBillingOverview({ preserveActiveInvoice: true });
+        if (expectedGen !== null && expectedGen !== invoicePollGeneration) return false;
+        if (activeInvoiceData && activeInvoiceData.id !== invoiceId) return false;
+        if (!ov.ok) {
+            if (!invoicePollTimer || invoicePollId !== invoiceId) {
+                startInvoicePolling(invoiceId);
+            }
+            showPollWarningOnce('Chưa tải được số dư sau đối soát, đang tự động thử lại…');
+            return false;
+        }
+        pollWarningShown = false;
+        if (approvedToastShownForId !== invoiceId) {
+            approvedToastShownForId = invoiceId;
+            if (window.showToast) {
+                window.showToast('BestSell đã xác nhận tiền về và kích hoạt quyền lợi thành công!', 'success');
+            }
+        }
+        if (ov.activeInvoice && ov.activeInvoice.id !== invoiceId) {
+            renderInvoiceCard(ov.activeInvoice);
+        } else {
+            renderInvoiceCard(approvedInvoice);
+        }
+        loadInvoicesHistory();
+        return true;
+    }
+
     function startInvoicePolling(invoiceId) {
         stopInvoicePolling();
+        invoicePollId = invoiceId;
+        const myGen = invoicePollGeneration;
         pollWarningShown = false;
         invoicePollTimer = setInterval(async () => {
-            if (invoicePollInFlight) return;
+            if (invoicePollInFlight || myGen !== invoicePollGeneration) return;
             invoicePollInFlight = true;
             try {
                 const res = await apiJson(`/api/billing/invoices/${encodeURIComponent(invoiceId)}/status`);
+                if (myGen !== invoicePollGeneration || (activeInvoiceData && activeInvoiceData.id !== invoiceId)) {
+                    return;
+                }
                 if (res.ok && res.invoice) {
                     if (res.invoice.status === 'approved') {
-                        const verified = await loadBillingOverview();
-                        if (!verified) {
-                            showPollWarningOnce('Chưa tải được số dư sau đối soát, đang tự động thử lại…');
-                            return;
-                        }
-                        pollWarningShown = false;
-                        renderInvoiceCard(res.invoice);
-                        if (approvedToastShownForId !== invoiceId) {
-                            approvedToastShownForId = invoiceId;
-                            if (window.showToast) {
-                                window.showToast('BestSell đã xác nhận tiền về và kích hoạt quyền lợi thành công!', 'success');
-                            }
-                        }
-                        loadInvoicesHistory();
+                        await handleApprovedInvoice(res.invoice, myGen);
                     } else if (res.invoice.status !== activeInvoiceData?.status) {
-                        pollWarningShown = false;
                         renderInvoiceCard(res.invoice);
+                    } else {
+                        resetPollStatusDisplay();
                     }
                 }
             } catch {
+                if (myGen !== invoicePollGeneration || (activeInvoiceData && activeInvoiceData.id !== invoiceId)) {
+                    return;
+                }
                 showPollWarningOnce('Chưa kiểm tra được trạng thái thanh toán, đang tự động thử lại…');
             } finally {
-                invoicePollInFlight = false;
+                if (myGen === invoicePollGeneration) {
+                    invoicePollInFlight = false;
+                }
             }
         }, 5000);
     }
 
     function stopInvoicePolling() {
+        invoicePollGeneration++;
+        invoicePollInFlight = false;
+        invoicePollId = null;
         if (invoicePollTimer) {
             clearInterval(invoicePollTimer);
             invoicePollTimer = null;
@@ -302,12 +344,18 @@
 
     async function reportPaid() {
         if (!activeInvoiceData?.id) return;
+        const targetId = activeInvoiceData.id;
         try {
-            const res = await apiJson(`/api/billing/invoices/${encodeURIComponent(activeInvoiceData.id)}/report-paid`, 'POST');
+            const res = await apiJson(`/api/billing/invoices/${encodeURIComponent(targetId)}/report-paid`, 'POST');
+            if (activeInvoiceData?.id !== targetId) return;
             if (res.ok && res.invoice) {
-                renderInvoiceCard(res.invoice);
-                if (window.showToast) window.showToast('Đã gửi thông báo. Ban quản trị BestSell sẽ đối soát tiền về tài khoản MB.');
-                loadInvoicesHistory();
+                if (res.invoice.status === 'approved') {
+                    await handleApprovedInvoice(res.invoice);
+                } else {
+                    renderInvoiceCard(res.invoice);
+                    if (window.showToast) window.showToast('Đã gửi thông báo. Ban quản trị BestSell sẽ đối soát tiền về tài khoản MB.');
+                    loadInvoicesHistory();
+                }
             }
         } catch (err) {
             if (window.showToast) window.showToast(err.message, 'error');
@@ -348,7 +396,8 @@
         }
     }
 
-    async function loadBillingOverview() {
+    async function loadBillingOverview(opts = {}) {
+        const preserveActiveInvoice = Boolean(opts && opts.preserveActiveInvoice);
         try {
             const data = await apiJson('/api/billing/overview');
             if (data.ok && data.credits) {
@@ -367,15 +416,15 @@
                     }
                 });
                 renderBilling();
-                if (data.activeInvoice) {
+                if (!preserveActiveInvoice && data.activeInvoice) {
                     renderInvoiceCard(data.activeInvoice);
                 }
-                return true;
+                return { ok: true, activeInvoice: data.activeInvoice || null };
             }
             creditsVerified = false;
             creditsErrorMessage = 'Chưa tải được số dư';
             renderBilling();
-            return false;
+            return { ok: false, activeInvoice: null };
         } catch (error) {
             creditsVerified = false;
             creditsErrorMessage = error.status === 401 ? '' : 'Chưa tải được số dư';
@@ -392,7 +441,7 @@
                     summary.querySelector('p').replaceChildren(link);
                 }
             }
-            return false;
+            return { ok: false, activeInvoice: null };
         }
     }
 

@@ -3793,7 +3793,7 @@ function billingUnavailableResponse(err, operation, tenantId = null) {
   return errorResponse(503, "BILLING_UNAVAILABLE", "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau.");
 }
 
-async function ensureBillingInvoicesTable(db) {
+async function ensureBillingInvoicesTable(db, tenantId = null) {
   if (!db) return;
   try {
     await db.prepare(
@@ -3840,8 +3840,8 @@ async function ensureBillingInvoicesTable(db) {
       ")"
     ).run();
   } catch (err) {
-    console.error("[billing_invoices] Table auto-migration error:", err);
-    const wrapped = new BillingUnavailableError("ensureBillingInvoicesTable", err);
+    console.error("[billing_invoices] Table auto-migration error" + (tenantId ? ` (tenant=${tenantId})` : "") + ":", err);
+    const wrapped = new BillingUnavailableError("ensureBillingInvoicesTable", err, tenantId);
     wrapped.logged = true;
     throw wrapped;
   }
@@ -3849,7 +3849,7 @@ async function ensureBillingInvoicesTable(db) {
 
 async function getTenantCreditBalances(db, tenantId) {
   if (!db || !tenantId) return { planCreditsRemaining: 0, planCreditsAllowance: 0, topupCreditsRemaining: 0, planResetDate: null };
-  await ensureBillingInvoicesTable(db);
+  await ensureBillingInvoicesTable(db, tenantId);
   const entitlements = await getTenantEntitlements(db, tenantId);
   if (PLAN_CATALOG[entitlements.planTier]?.monthlyCredits) {
     const history = await db.prepare("SELECT tenant_id,approved_at,duration_months,plan_tier FROM billing_invoices " +
@@ -3875,7 +3875,7 @@ async function getTenantCreditBalances(db, tenantId) {
 
 async function grantTenantCredits(db, tenantId, creditsGrant, walletTarget = "topup") {
   if (!db || !tenantId || !creditsGrant) return;
-  await ensureBillingInvoicesTable(db);
+  await ensureBillingInvoicesTable(db, tenantId);
   const now = new Date().toISOString();
   if (walletTarget === "plan") {
     await db.prepare(

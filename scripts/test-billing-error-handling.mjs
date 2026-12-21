@@ -327,8 +327,15 @@ for (const failOnCall of [1, 2]) {
   assert.equal(createTableHits, failOnCall);
   assert.equal(balanceSelectHits, 0, `Balance SELECT must not run when DDL fails on call ${failOnCall}`);
   assert.equal(logs.length, 1, `DDL failure on call ${failOnCall} must log exactly once (no double log)`);
+  assert.ok(logs[0].includes("[billing_invoices] Table auto-migration error"), `DDL failure log on call ${failOnCall} must include [billing_invoices] Table auto-migration error: ${logs[0]}`);
+  assert.ok(logs[0].includes(`DDL_FAIL_ON_CALL_${failOnCall}_SECRET`), `DDL failure log on call ${failOnCall} must include underlying error cause: ${logs[0]}`);
+  if (failOnCall === 1) {
+    assert.ok(!logs[0].includes("tenant="), `Call 1 (before auth) must not claim a tenant in log: ${logs[0]}`);
+  } else {
+    assert.ok(logs[0].includes(`tenant=t_ddl${failOnCall}`), `Call 2 (inside getTenantCreditBalances) must include tenant=t_ddl${failOnCall} in log: ${logs[0]}`);
+  }
 }
-console.log("PASS [6]: Blocking CREATE TABLE billing_invoices on 1st call (W:4563) and 2nd call (W:3827) both return clean 503, skip SELECT, and log once.");
+console.log("PASS [6]: Blocking CREATE TABLE billing_invoices on 1st call (W:4563, no tenant) and 2nd call (W:3827, with tenant=t_ddl2) both return clean 503, skip SELECT, and log once.");
 
 // ---------------------------------------------------------------------------
 // 7. Webhook: DB sạch không khóa -> 503 WEBHOOK_NOT_CONFIGURED + tạo schema; DDL lỗi -> 503 BILLING_UNAVAILABLE
@@ -416,7 +423,9 @@ console.log("PASS [6]: Blocking CREATE TABLE billing_invoices on 1st call (W:456
     exec(s) { return baseD1.exec(s); },
   });
 
-  // 9a. Three write endpoints -> 503, invoice & wallet unchanged, 1 log each
+  // 9a. Three write endpoints -> 503, full invoice & wallet rows unchanged after EACH POST, 1 log each
+  const invBefore = { ...rawDb.prepare("SELECT * FROM billing_invoices WHERE id = 'inv_p1'").get() };
+  const balBefore = { ...rawDb.prepare("SELECT * FROM tenant_credit_balances WHERE tenant_id = 't_plat_1'").get() };
   for (const [path, body] of [
     ["/api/platform/reconciliation/approve", { invoiceId: "inv_p1", bankRefCode: "FT999", actualAmountVnd: 10000 }],
     ["/api/platform/reconciliation/manual-match", { tenantId: "t_plat_1", transferCode: "BSPLAT01", bankRefCode: "FT999", actualAmountVnd: 10000 }],
@@ -427,9 +436,11 @@ console.log("PASS [6]: Blocking CREATE TABLE billing_invoices on 1st call (W:456
     );
     await assertClean503(res, ["PLATFORM_DDL_SECRET"]);
     assert.equal(logs.length, 1, `${path} must log DDL error exactly once`);
+    const invAfter = { ...rawDb.prepare("SELECT * FROM billing_invoices WHERE id = 'inv_p1'").get() };
+    const balAfter = { ...rawDb.prepare("SELECT * FROM tenant_credit_balances WHERE tenant_id = 't_plat_1'").get() };
+    assert.deepEqual(invAfter, invBefore, `${path} must not mutate any column of billing_invoices`);
+    assert.deepEqual(balAfter, balBefore, `${path} must not mutate any column of tenant_credit_balances`);
   }
-  assert.equal(rawDb.prepare("SELECT status FROM billing_invoices WHERE id = 'inv_p1'").get().status, "pending");
-  assert.equal(rawDb.prepare("SELECT topup_credits_remaining FROM tenant_credit_balances WHERE tenant_id = 't_plat_1'").get().topup_credits_remaining, 10);
 
   // 9b. Two read-only list endpoints -> still 200 when tables are readable, 1 log each
   const { result: rTenants, logs: lTenants } = await captureConsoleErrors(() =>
