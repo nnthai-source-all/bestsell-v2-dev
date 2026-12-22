@@ -1,25 +1,31 @@
 (function () {
     'use strict';
 
+    const MAIN_PUBLIC_ORIGIN = 'https://bestsell.vn';
     const urlParams = new URLSearchParams(window.location.search);
+    const hostClean = String(location.hostname || '').trim().toLowerCase().replace(/\.+$/, '');
+    const subMatch = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(bestsell\.vn|localhost)$/i.exec(hostClean);
+    const SYSTEM_SUBS = new Set(['www', 'www1', 'staging', 'admin', 'api', 'app', 'auth', 'mail', 'cdn', 'help', 'support', 'status', 'dev', 'test', 'beta', 'static', 'media', 'blog', 'demo', 'bestsell', 'portal', 'dashboard', 'localhost']);
+    const isShopSubdomainHost = Boolean(subMatch && !SYSTEM_SUBS.has(subMatch[1].toLowerCase()));
+
     function showMissingShop() {
         document.title = 'Không tìm thấy cửa hàng | BestSell';
         const message = document.createElement('h1');
         message.textContent = 'Không tìm thấy cửa hàng';
         const home = document.createElement('a');
-        home.href = '/saas-ui/';
+        home.href = isShopSubdomainHost ? (MAIN_PUBLIC_ORIGIN + '/saas-ui/') : '/saas-ui/';
         home.textContent = 'Về BestSell';
         document.body.replaceChildren(message, home);
     }
-    const host = /^([a-z0-9-]+)\.bestsell\.vn$/i.exec(location.hostname);
-    const hostStore = host && !['www','staging'].includes(host[1]) ? host[1] : '';
-    const storeId = (urlParams.get('shop') ?? urlParams.get('storeId') ?? hostStore).trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(storeId)) {
+
+    const queryStoreId = (urlParams.get('shop') ?? urlParams.get('storeId') ?? '').trim().toLowerCase();
+    let storeId = isShopSubdomainHost ? '' : queryStoreId;
+    if (!isShopSubdomainHost && !/^[a-z0-9][a-z0-9-]{0,79}$/.test(storeId)) {
         showMissingShop();
         return;
     }
-    const CART_KEY = 'bestsell_cart_' + storeId;
-    const ORDERS_KEY = 'bestsell_tenant_orders_' + storeId;
+    let CART_KEY = storeId ? ('bestsell_cart_' + storeId) : '';
+    let ORDERS_KEY = storeId ? ('bestsell_tenant_orders_' + storeId) : '';
 
     // State
     let state = {
@@ -38,16 +44,39 @@
         quickViewQty: 1
     };
 
-    // Load Cart from localStorage
-    try {
-        const savedCart = localStorage.getItem(CART_KEY);
-        const parsed = savedCart ? JSON.parse(savedCart) : [];
-        if (Array.isArray(parsed)) state.cart = parsed.filter(item => item && typeof item === 'object');
-    } catch (e) {
-        console.warn('Error reading cart', e);
+    function bindCanonicalStoreId(canonicalId) {
+        const clean = String(canonicalId || '').trim().toLowerCase();
+        if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(clean)) return false;
+        const changed = state.storeId !== clean;
+        storeId = clean;
+        state.storeId = clean;
+        CART_KEY = 'bestsell_cart_' + clean;
+        ORDERS_KEY = 'bestsell_tenant_orders_' + clean;
+        if (changed || state.cart.length === 0) {
+            try {
+                const savedCart = localStorage.getItem(CART_KEY);
+                const parsed = savedCart ? JSON.parse(savedCart) : [];
+                if (Array.isArray(parsed)) state.cart = parsed.filter(item => item && typeof item === 'object');
+            } catch (e) {
+                console.warn('Error reading cart', e);
+            }
+        }
+        return true;
+    }
+
+    // Load Cart from localStorage on main host where storeId is known upfront
+    if (CART_KEY) {
+        try {
+            const savedCart = localStorage.getItem(CART_KEY);
+            const parsed = savedCart ? JSON.parse(savedCart) : [];
+            if (Array.isArray(parsed)) state.cart = parsed.filter(item => item && typeof item === 'object');
+        } catch (e) {
+            console.warn('Error reading cart', e);
+        }
     }
 
     function saveCart() {
+        if (!CART_KEY) return;
         try {
             localStorage.setItem(CART_KEY, JSON.stringify(state.cart));
         } catch (e) {}
@@ -74,13 +103,22 @@
     async function loadCatalog() {
         const request = ++catalogRequest;
         try {
-            const res = await fetch(`/api/public/catalog?storeId=${encodeURIComponent(state.storeId)}`, {
+            const catalogUrl = isShopSubdomainHost
+                ? '/api/public/catalog'
+                : `/api/public/catalog?storeId=${encodeURIComponent(state.storeId)}`;
+            const res = await fetch(catalogUrl, {
                 cache: 'no-store', headers: { 'Accept': 'application/json' }
             });
             if (res.status === 404 && request === catalogRequest) { showMissingShop(); return; }
             if (res.ok) {
                 const data = await res.json();
                 if (request !== catalogRequest) return;
+                if (data.storeId) {
+                    if (!bindCanonicalStoreId(data.storeId)) { showMissingShop(); return; }
+                } else if (!state.storeId) {
+                    showMissingShop();
+                    return;
+                }
                 state.settings = data.settings || {};
                 state.payment = data.payment || {
                     codEnabled: true,
@@ -129,8 +167,7 @@
 
         const brandLink = document.getElementById('shopBrandLink');
         if (brandLink) {
-            const isSub = window.location.hostname.split('.').length > 2 && !window.location.hostname.startsWith('www');
-            brandLink.href = isSub ? '/saas-ui/shop.html' : ('/saas-ui/shop.html?shop=' + encodeURIComponent(state.storeId));
+            brandLink.href = isShopSubdomainHost ? '/saas-ui/shop.html' : ('/saas-ui/shop.html?shop=' + encodeURIComponent(state.storeId));
         }
 
         document.documentElement.classList.toggle('hongto-store', state.storeId === 'shophongto');
@@ -320,12 +357,15 @@
             });
         }
 
-        // Check Login Session
-        const token = localStorage.getItem('bestsell_token') || localStorage.getItem('token') || localStorage.getItem('bestsell_session');
+        // Check Login Session (on shop subdomains, login/admin always points to fixed main domain)
+        const token = isShopSubdomainHost ? null : (localStorage.getItem('bestsell_token') || localStorage.getItem('token') || localStorage.getItem('bestsell_session'));
         const loginBtn = document.getElementById('headerLoginBtn');
         const loginText = document.getElementById('headerLoginText');
         const topLoginLink = document.getElementById('topLoginLink');
-        if (token) {
+        if (isShopSubdomainHost) {
+            if (loginBtn) loginBtn.href = MAIN_PUBLIC_ORIGIN + '/saas-ui/auth.html';
+            if (topLoginLink) topLoginLink.href = MAIN_PUBLIC_ORIGIN + '/saas-ui/auth.html';
+        } else if (token) {
             if (loginBtn) {
                 loginBtn.href = '/saas-ui/commerce.html';
                 loginBtn.style.background = '#eff6ff';
@@ -1178,16 +1218,17 @@
             customerName: name,
             customerPhone: phone,
             customerNote: note,
-            paymentMethod: payMethod === 'vietqr' ? 'VIETQR' : 'COD'
+            paymentMethod: payMethod === 'vietqr' ? 'VIETQR' : 'COD',
+            expectedStoreId: state.storeId
         };
 
         let serverOrderCode = null;
         let serverInstructions = null;
         let serverError = null;
         try {
-            const res = await fetch(`/api/public/stores/${state.storeId}/orders`, {
+            const res = await fetch(`/api/public/stores/${encodeURIComponent(state.storeId)}/orders`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-BestSell-Expected-Store': state.storeId },
                 body: JSON.stringify(postPayload)
             });
             const resData = await res.json().catch(() => ({}));
@@ -1324,22 +1365,27 @@
         }
 
         try {
-            const res = await fetch('/api/public/b2b-quotes?storeId=' + encodeURIComponent(state.storeId), {
+            const quoteUrl = isShopSubdomainHost
+                ? '/api/public/b2b-quotes'
+                : ('/api/public/b2b-quotes?storeId=' + encodeURIComponent(state.storeId));
+            const quotePayload = {
+                expectedStoreId: state.storeId,
+                productId,
+                productName,
+                sku,
+                customerName: custName,
+                customerPhone: custPhone,
+                organizationName: orgName,
+                customerEmail: custEmail,
+                quantity,
+                needVat,
+                notes
+            };
+            if (!isShopSubdomainHost) quotePayload.storeId = state.storeId;
+            const res = await fetch(quoteUrl, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    storeId: state.storeId,
-                    productId,
-                    productName,
-                    sku,
-                    customerName: custName,
-                    customerPhone: custPhone,
-                    organizationName: orgName,
-                    customerEmail: custEmail,
-                    quantity,
-                    needVat,
-                    notes
-                })
+                headers: { 'Content-Type': 'application/json', 'X-BestSell-Expected-Store': state.storeId },
+                body: JSON.stringify(quotePayload)
             });
             const data = await res.json();
             if (res.ok && data.ok) {
