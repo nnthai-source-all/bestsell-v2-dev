@@ -277,15 +277,15 @@
     }
 }
 
-.home-redesign .pub-actions a[href="builder.html"],
-.home-redesign #pubMobileDrawer a[href="builder.html"] {
+.home-redesign .pub-actions a[href="builder.html"]:not(.pub-nav-link),
+.home-redesign #pubMobileDrawer a[href="builder.html"]:not(.pub-nav-link) {
     background: #183b30;
     border-color: #183b30;
     color: #fff;
 }
 
-.home-redesign .pub-actions a[href="builder.html"]:hover,
-.home-redesign #pubMobileDrawer a[href="builder.html"]:hover {
+.home-redesign .pub-actions a[href="builder.html"]:not(.pub-nav-link):hover,
+.home-redesign #pubMobileDrawer a[href="builder.html"]:not(.pub-nav-link):hover {
     background: #275544;
 }
 
@@ -667,15 +667,15 @@ html[data-look] .home-redesign .pub-nav-link.active {
     background: var(--primary-subtle);
 }
 
-html[data-look] .home-redesign .pub-actions a[href="builder.html"],
-html[data-look] .home-redesign #pubMobileDrawer a[href="builder.html"] {
+html[data-look] .home-redesign .pub-actions a[href="builder.html"]:not(.pub-nav-link),
+html[data-look] .home-redesign #pubMobileDrawer a[href="builder.html"]:not(.pub-nav-link) {
     background: var(--primary-accent);
     border-color: var(--primary-accent);
     color: var(--text-inverted);
 }
 
-html[data-look] .home-redesign .pub-actions a[href="builder.html"]:hover,
-html[data-look] .home-redesign #pubMobileDrawer a[href="builder.html"]:hover {
+html[data-look] .home-redesign .pub-actions a[href="builder.html"]:not(.pub-nav-link):hover,
+html[data-look] .home-redesign #pubMobileDrawer a[href="builder.html"]:not(.pub-nav-link):hover {
     background: var(--primary-hover);
     border-color: var(--primary-hover);
     color: var(--text-inverted);

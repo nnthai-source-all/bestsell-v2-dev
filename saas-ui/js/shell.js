@@ -219,7 +219,7 @@
 
                 <div id="pubMobileDrawer" class="pub-mobile-drawer">
                     <div style="display:flex;flex-direction:column;gap:4px;">${mobileLinksHtml}</div>
-                    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+                    <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
                         <a href="auth.html" id="pubAuthMobileBtn" class="btn btn-secondary btn-sm" style="flex:1;" data-i18n="nav_login">Đăng nhập</a>
                         ${HAS_PUBLIC_LOOK ? '<a href="builder.html" class="pub-nav-link" style="flex:1;text-align:center;" data-i18n="nav_start_ai">Thử AI Builder</a>' : '<a href="builder.html" class="btn btn-primary btn-sm" style="flex:1;"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>'}
                     </div>

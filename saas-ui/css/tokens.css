@@ -360,6 +360,14 @@ html[data-look="bang-hieu"] .home-primary {
     border-radius: 9999px;
 }
 
+html[data-look] .pub-actions a.pub-nav-link[href="builder.html"],
+html[data-look] .pub-actions a.pub-nav-link[href="builder.html"]:hover,
+html[data-look] #pubMobileDrawer a.pub-nav-link[href="builder.html"],
+html[data-look] #pubMobileDrawer a.pub-nav-link[href="builder.html"]:hover {
+    background: transparent;
+    border-color: transparent;
+}
+
 /* Reduced motion scoped strictly under html[data-look] (covers app.css transitions & pseudo-elements) */
 @media (prefers-reduced-motion: reduce) {
     html[data-look],
