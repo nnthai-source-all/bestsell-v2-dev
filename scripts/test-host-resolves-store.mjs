@@ -300,7 +300,7 @@ db.prepare(
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM idempotency_keys WHERE endpoint = 'public:orders'").get().n, 0);
   db.prepare("UPDATE site_domains SET tenant_id = 'coffee-vn', site_id = 'shop-coffee-vn' WHERE domain = 'alias-coffee.bestsell.vn'").run();
 
-  // 3b. B2B Quote on site_domains source -> 409, 0 rows
+  // 3b. B2B Quote on site_domains source -> 409 HOST_MAPPING_CHANGED, 0 rows
   const quoteMutDb = makePreBatchMutatingDb(() => {
     db.prepare("UPDATE site_domains SET dns_status = 'failed' WHERE domain = 'alias-coffee.bestsell.vn'").run();
   });
@@ -310,10 +310,11 @@ db.prepare(
     body: JSON.stringify({ expectedStoreId: 'coffee-vn', customerName: 'Race Quote', customerPhone: '0909000888' }),
   }), { ...env, DB: quoteMutDb });
   assert.equal(rQRace.status, 409);
+  assert.equal((await rQRace.json()).code, 'HOST_MAPPING_CHANGED');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM b2b_quote_requests WHERE customer_name = 'Race Quote'").get().n, 0);
   db.prepare("UPDATE site_domains SET dns_status = 'verified' WHERE domain = 'alias-coffee.bestsell.vn'").run();
 
-  // 3c. B2B Quote on COMPAT source (shophongto) when a conflicting row appears in site_domains right before batch -> 409, 0 rows
+  // 3c. B2B Quote on COMPAT source (shophongto) when a conflicting row appears in site_domains right before batch -> 409 HOST_MAPPING_CHANGED, 0 rows
   const compatMutDb = makePreBatchMutatingDb(() => {
     db.prepare(
       "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
@@ -326,10 +327,11 @@ db.prepare(
     body: JSON.stringify({ expectedStoreId: 'shophongto', customerName: 'Race Compat', customerPhone: '0909000777' }),
   }), { ...env, DB: compatMutDb });
   assert.equal(rCompatRace.status, 409);
+  assert.equal((await rCompatRace.json()).code, 'HOST_MAPPING_CHANGED');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM b2b_quote_requests WHERE customer_name = 'Race Compat'").get().n, 0);
   db.prepare("DELETE FROM site_domains WHERE domain = 'shophongto.bestsell.vn'").run();
 
-  // 3d. RE Booking with Idempotency-Key when project is unpublished right before batch -> 409, 0 leads, 0 bookings, 0 idempotency_keys
+  // 3d. RE Booking with Idempotency-Key when project is unpublished right before batch -> 409 HOST_MAPPING_CHANGED, 0 leads, 0 bookings, 0 idempotency_keys
   const reMutDb = makePreBatchMutatingDb(() => {
     db.prepare("UPDATE re_projects SET published_json = NULL WHERE project_id = ?").run(reProjId1);
   });
@@ -339,6 +341,7 @@ db.prepare(
     body: JSON.stringify({ expectedStoreId: 'store-9a0850b7', name: 'Race Booking', phone: '0909000666', scheduled_at: '2026-12-26T09:00:00.000Z' }),
   }), { ...env, DB: reMutDb });
   assert.equal(rReRace.status, 409);
+  assert.equal((await rReRace.json()).code, 'HOST_MAPPING_CHANGED');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM re_leads WHERE name = 'Race Booking'").get().n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM bookings WHERE note = '' AND scheduled_at = '2026-12-26T09:00:00.000Z'").get().n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM idempotency_keys WHERE endpoint = 'public:re_bookings' AND resource_scope = ?").get(reProjId1).n, 0);
@@ -432,8 +435,9 @@ db.prepare(
   assert.equal((await worker.fetch(new Request('http://shophongto.localhost/'), env)).status, 404);
   assert.equal((await worker.fetch(new Request('https://dev.bestsell.local/api/health'), env)).status, 404);
   assert.equal((await worker.fetch(new Request('http://shophongto.localhost/'), { ...env, BESTSELL_ALLOW_LOCAL_TEST_HOSTS: '1' })).status, 302);
-  // Loopback health check works when peer is loopback, rejected when peer is non-loopback
+  // Loopback health check works when peer is loopback (restricted to /api/health without local-test flag), rejected when peer is non-loopback
   assert.equal((await worker.fetch(new Request('http://127.0.0.1:3010/api/health'), { ...env, __LOCAL_PEER_IS_LOOPBACK: true })).status, 200);
+  assert.equal((await worker.fetch(new Request('http://127.0.0.1:3010/'), { ...env, __LOCAL_PEER_IS_LOOPBACK: true })).status, 404);
   assert.equal((await worker.fetch(new Request('http://127.0.0.1:3010/api/health'), { ...env, __LOCAL_PEER_IS_LOOPBACK: false })).status, 404);
 
   // DB error -> 503
@@ -550,7 +554,7 @@ db.prepare(
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM deals").get().n, dealsBefore);
   db.prepare("UPDATE site_domains SET dns_status = 'verified' WHERE domain = 'izumi-city.bestsell.vn'").run();
 
-  // 8e. P2: Slug renamed right before batch -> re_leads records LIVE slug consistently!
+  // 8e. P2: Slug renamed right before batch -> re_leads + bookings + deals stay consistent!
   let slugRenamed = false;
   const slugRaceDb = {
     prepare(sql) { return d1.prepare(sql); },
@@ -568,6 +572,193 @@ db.prepare(
   }), { ...env, DB: slugRaceDb });
   assert.equal(rSlugLead.status, 201);
   assert.equal(db.prepare("SELECT slug FROM re_leads WHERE name = 'Slug Rename Lead'").get().slug, 'izumi-city-v2');
+
+  let slugRenamed2 = false;
+  const slugRaceBookDb = {
+    prepare(sql) { return d1.prepare(sql); },
+    async batch(stmts) {
+      if (!slugRenamed2) {
+        slugRenamed2 = true;
+        db.prepare("UPDATE re_projects SET slug = 'izumi-city-v3' WHERE project_id = ?").run(reProjId1);
+      }
+      return await d1.batch(stmts);
+    },
+  };
+  const rSlugBook = await worker.fetch(new Request(`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/bookings`, {
+    method: 'POST', headers: { Origin: 'https://izumi-city.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedStoreId: 'store-9a0850b7', name: 'Slug Rename Booking', phone: '0909333223', scheduled_at: '2026-12-29T09:00:00.000Z' }),
+  }), { ...env, DB: slugRaceBookDb });
+  assert.equal(rSlugBook.status, 201);
+  assert.equal(db.prepare("SELECT slug FROM re_leads WHERE name = 'Slug Rename Booking'").get().slug, 'izumi-city-v3');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM bookings WHERE scheduled_at = '2026-12-29T09:00:00.000Z'").get().n, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM deals WHERE customer_name = 'Slug Rename Booking'").get().n, 1);
+}
+
+// =========================================================================
+// 9. P1 Main-domain B2B quote 4 cases (with & without ?storeId= in URL)
+// =========================================================================
+{
+  const quotesBefore = db.prepare("SELECT COUNT(*) AS n FROM b2b_quote_requests").get().n;
+  for (const urlBase of ['https://bestsell.vn/api/public/b2b-quotes', 'https://bestsell.vn/api/public/b2b-quotes?storeId=demo']) {
+    // 9a. Numeric storeId -> 400, 0 rows in ANY shop
+    const rNumStore = await worker.fetch(new Request(urlBase, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storeId: 42, customerName: 'MainA', customerPhone: '0909000111' }),
+    }), env);
+    assert.equal(rNumStore.status, 400);
+
+    // 9b. Numeric productId -> 400, 0 rows in ANY shop
+    const rNumProd = await worker.fetch(new Request(urlBase, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storeId: 'demo', productId: 42, customerName: 'MainB', customerPhone: '0909000112' }),
+    }), env);
+    assert.equal(rNumProd.status, 400);
+
+    // 9c. Nonexistent string productId "42" -> 400
+    const rMissingProd = await worker.fetch(new Request(urlBase, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storeId: 'demo', productId: '42', customerName: 'MainC', customerPhone: '0909000113' }),
+    }), env);
+    assert.equal(rMissingProd.status, 400);
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM b2b_quote_requests").get().n, quotesBefore, 'Invalid main-domain quotes must not insert into ANY shop');
+
+  // 9d. Empty customerName "" + valid fallback name -> 201 using fallback name
+  for (const [idx, urlBase] of ['https://bestsell.vn/api/public/b2b-quotes', 'https://bestsell.vn/api/public/b2b-quotes?storeId=demo'].entries()) {
+    const fallbackName = `Fallback Name ${idx}`;
+    const rFallback = await worker.fetch(new Request(urlBase, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storeId: 'demo', customerName: '', name: fallbackName, customerPhone: '', phone: '0909000114' }),
+    }), env);
+    assert.equal(rFallback.status, 201);
+    const saved = db.prepare("SELECT store_id, customer_name FROM b2b_quote_requests WHERE customer_name = ?").get(fallbackName);
+    assert.equal(saved?.store_id, 'demo');
+    assert.equal(saved?.customer_name, fallbackName);
+  }
+}
+
+// =========================================================================
+// 10. P1.6 Real round-robin assignment, order retry collision->revoke, no-batch with Idempotency-Key, & rate_limits untouched
+// =========================================================================
+{
+  // 10a. Real round-robin assignment: seed 2 active sales users for store-9a0850b7
+  db.prepare("INSERT INTO users (id, email, password_hash, alias, status, platform_role, created_at, updated_at) VALUES ('u_rr1', 'rr1@test.local', 'h', 'Sale 1', 'active', 'user', ?, ?)").run(now, now);
+  db.prepare("INSERT INTO users (id, email, password_hash, alias, status, platform_role, created_at, updated_at) VALUES ('u_rr2', 'rr2@test.local', 'h', 'Sale 2', 'active', 'user', ?, ?)").run(now, now);
+  db.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, created_at) VALUES ('m_rr1', 'u_rr1', 'store-9a0850b7', 'Izumi', 'sales_agent', 'active', ?)").run(now);
+  db.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, created_at) VALUES ('m_rr2', 'u_rr2', 'store-9a0850b7', 'Izumi', 'sales_agent', 'active', ?)").run(now);
+  db.prepare("INSERT INTO tenant_routing_settings (tenant_id, auto_assign_mode, sla_minutes, last_assigned_user_id, updated_at) VALUES ('store-9a0850b7', 'round_robin', 15, NULL, ?)").run(now);
+
+  // Successful lead advances tenant_routing_settings.last_assigned_user_id
+  const rRrOk = await worker.fetch(new Request(`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/leads`, {
+    method: 'POST', headers: { Origin: 'https://izumi-city.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedStoreId: 'store-9a0850b7', name: 'RR Ok Lead', phone: '0909777001' }),
+  }), env);
+  assert.equal(rRrOk.status, 201);
+  const rrRowAfterOk = db.prepare("SELECT last_assigned_user_id FROM tenant_routing_settings WHERE tenant_id = 'store-9a0850b7'").get();
+  assert.ok(rrRowAfterOk?.last_assigned_user_id, 'Round-robin pointer must be updated on successful lead');
+  const ptrBeforeRevoke = rrRowAfterOk.last_assigned_user_id;
+
+  // Revoke right before batch on BOTH lead and booking -> pointer, deals, bookings, re_leads unchanged!
+  for (const [sub, extra] of [['/leads', {}], ['/bookings', { scheduled_at: '2026-12-30T09:00:00.000Z' }]]) {
+    const dealsPre = db.prepare("SELECT COUNT(*) AS n FROM deals").get().n;
+    const booksPre = db.prepare("SELECT COUNT(*) AS n FROM bookings").get().n;
+    let mutated = false;
+    const rrRaceDb = {
+      prepare(sql) { return d1.prepare(sql); },
+      async batch(stmts) {
+        if (!mutated) {
+          mutated = true;
+          db.prepare("UPDATE site_domains SET dns_status = 'failed' WHERE domain = 'izumi-city.bestsell.vn'").run();
+        }
+        return await d1.batch(stmts);
+      },
+    };
+    const r = await worker.fetch(new Request(`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}${sub}`, {
+      method: 'POST', headers: { Origin: 'https://izumi-city.bestsell.vn', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedStoreId: 'store-9a0850b7', name: `RR Revoked ${sub}`, phone: '0909777002', ...extra }),
+    }), { ...env, DB: rrRaceDb });
+    assert.equal(r.status, 409);
+    assert.equal((await r.json()).code, 'HOST_MAPPING_CHANGED');
+    assert.equal(db.prepare("SELECT last_assigned_user_id FROM tenant_routing_settings WHERE tenant_id = 'store-9a0850b7'").get().last_assigned_user_id, ptrBeforeRevoke);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM deals").get().n, dealsPre);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, booksPre);
+    db.prepare("UPDATE site_domains SET dns_status = 'verified' WHERE domain = 'izumi-city.bestsell.vn'").run();
+  }
+
+  // 10b. Order retry collision on attempt 1 -> revoke before attempt 2 (BOTH with & without Idempotency-Key) -> 409 HOST_MAPPING_CHANGED, 0 rows
+  for (const idemKey of [null, 'retry-collide-key-001']) {
+    const ordPre = db.prepare("SELECT COUNT(*) AS n FROM staging_orders").get().n;
+    const snapPre = db.prepare("SELECT COUNT(*) AS n FROM staging_order_payment_snapshots").get().n;
+    const idemPre = db.prepare("SELECT COUNT(*) AS n FROM idempotency_keys").get().n;
+    let batchCalls = 0;
+    const retryDb = {
+      prepare(sql) { return d1.prepare(sql); },
+      async batch(stmts) {
+        batchCalls++;
+        if (batchCalls === 1) {
+          throw new Error('UNIQUE constraint failed: staging_orders.order_code');
+        }
+        db.prepare("UPDATE site_domains SET dns_status = 'failed' WHERE domain = 'alias-coffee.bestsell.vn'").run();
+        return await d1.batch(stmts);
+      },
+    };
+    const hdrs = { Origin: 'https://alias-coffee.bestsell.vn', 'Content-Type': 'application/json', ...(idemKey ? { 'Idempotency-Key': idemKey } : {}) };
+    const rRetry = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/stores/coffee-vn/orders', {
+      method: 'POST', headers: hdrs,
+      body: JSON.stringify({
+        expectedStoreId: 'coffee-vn', items: [{ sku: 'CF-01', qty: 1 }],
+        fulfillmentMethod: 'delivery', deliveryAddress: '123 Lê Lợi', customerName: 'Retry Race', customerPhone: '0909666555', paymentMethod: 'COD',
+      }),
+    }), { ...env, DB: retryDb });
+    assert.equal(rRetry.status, 409);
+    assert.equal((await rRetry.json()).code, 'HOST_MAPPING_CHANGED');
+    assert.equal(batchCalls, 2);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM staging_orders").get().n, ordPre);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM staging_order_payment_snapshots").get().n, snapPre);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM idempotency_keys").get().n, idemPre);
+    db.prepare("UPDATE site_domains SET dns_status = 'verified' WHERE domain = 'alias-coffee.bestsell.vn'").run();
+  }
+
+  // 10c. No-batch 503 WITH Idempotency-Key + check ALL secondary tables untouched
+  {
+    const noBatchDb = { prepare(sql) { return d1.prepare(sql); } };
+    const snapPre = db.prepare("SELECT COUNT(*) AS n FROM staging_order_payment_snapshots").get().n;
+    const idemPre = db.prepare("SELECT COUNT(*) AS n FROM idempotency_keys").get().n;
+    const dealsPre = db.prepare("SELECT COUNT(*) AS n FROM deals").get().n;
+    const booksPre = db.prepare("SELECT COUNT(*) AS n FROM bookings").get().n;
+    const rNbOrd = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/stores/coffee-vn/orders', {
+      method: 'POST', headers: { Origin: 'https://alias-coffee.bestsell.vn', 'Content-Type': 'application/json', 'Idempotency-Key': 'nobatch-ord-001' },
+      body: JSON.stringify({ expectedStoreId: 'coffee-vn', items: [{ sku: 'CF-01', qty: 1 }], fulfillmentMethod: 'delivery', deliveryAddress: '123 Lê Lợi', customerName: 'NB2', customerPhone: '0909111222', paymentMethod: 'COD' }),
+    }), { ...env, DB: noBatchDb });
+    assert.equal(rNbOrd.status, 503);
+    const rNbBook = await worker.fetch(new Request(`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/bookings`, {
+      method: 'POST', headers: { Origin: 'https://izumi-city.bestsell.vn', 'Content-Type': 'application/json', 'Idempotency-Key': 'nobatch-book-001' },
+      body: JSON.stringify({ expectedStoreId: 'store-9a0850b7', name: 'NB2', phone: '0909111222', scheduled_at: '2026-12-31T09:00:00.000Z' }),
+    }), { ...env, DB: noBatchDb });
+    assert.equal(rNbBook.status, 503);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM staging_order_payment_snapshots").get().n, snapPre);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM idempotency_keys").get().n, idemPre);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM deals").get().n, dealsPre);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, booksPre);
+    assert.equal(db.prepare("SELECT last_assigned_user_id FROM tenant_routing_settings WHERE tenant_id = 'store-9a0850b7'").get().last_assigned_user_id, ptrBeforeRevoke);
+  }
+
+  // 10d. Invalid POSTs do NOT consume rate_limits (empty cart on order, missing expectedStoreId on RE lead)
+  {
+    const rlBefore = db.prepare("SELECT COALESCE(SUM(attempts), 0) AS total FROM auth_rate_limits").get().total;
+    const rEmptyCart = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/stores/coffee-vn/orders', {
+      method: 'POST', headers: { Origin: 'https://alias-coffee.bestsell.vn', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedStoreId: 'coffee-vn', items: [], customerName: 'Empty', customerPhone: '0909111222' }),
+    }), env);
+    assert.equal(rEmptyCart.status, 400);
+    const rBadLead = await worker.fetch(new Request(`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/leads`, {
+      method: 'POST', headers: { Origin: 'https://izumi-city.bestsell.vn', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'NoExpRL', phone: '0909111222' }),
+    }), env);
+    assert.equal(rBadLead.status, 409);
+    const rlAfter = db.prepare("SELECT COALESCE(SUM(attempts), 0) AS total FROM auth_rate_limits").get().total;
+    assert.equal(rlAfter, rlBefore, 'Invalid POSTs must not increment auth_rate_limits');
+  }
 }
 
 console.log('PASS: ALL PHASE 1 HOST-RESOLVES-STORE TESTS PASSED (P0.1, P0.2, P1.1-P1.6, P2; 0 wrong-tenant rows)!');

@@ -1427,6 +1427,7 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
       {
         ...env,
         ALLOW_LOCAL_MOCK_DOMAIN_VERIFY: "1",
+        BESTSELL_ALLOW_LOCAL_TEST_HOSTS: "1",
         BESTSELL_RUNTIME_ENV: "local",
         __LOCAL_TEST_DOMAIN_VERIFIER: "function(){ return { txtMatched: true, sslReady: true }; }",
       }
