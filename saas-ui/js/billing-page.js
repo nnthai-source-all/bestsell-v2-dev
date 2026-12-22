@@ -441,7 +441,7 @@
             setOk(s1, '1. Đã tạo phiếu', 'fa-file-invoice');
             setOk(s2, '2. Shop đã chuyển', 'fa-circle-check');
             setOk(s3, '3. BestSell đã nhận tiền', 'fa-circle-check');
-            setProg(s4, '4. Đang xác minh số dư', 'fa-spinner fa-spin');
+            setWait(s4, '4. Quyền lợi kích hoạt');
         } else if (step >= 4) {
             setOk(s1, '1. Đã tạo phiếu', 'fa-file-invoice');
             setOk(s2, '2. Shop đã chuyển', 'fa-circle-check');

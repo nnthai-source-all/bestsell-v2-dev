@@ -8,6 +8,9 @@ const billingHtml = readFileSync(join(ROOT, "saas-ui/billing.html"), "utf8");
 const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8");
 
 const STATUS_RANK = { pending: 0, customer_reported: 1, manual_review: 2, approved: 3, rejected: 3 };
+const rankOf = (s) => (Object.prototype.hasOwnProperty.call(STATUS_RANK, s) ? STATUS_RANK[s] : 0);
+const phaseOf = (s) => (s === "rejected" ? "done" : s === "approved" ? "verifying" : "open");
+
 const ALL_IDS = [...new Set([
   ...[...billingHtml.matchAll(/\bid=["']([^"']+)["']/g)].map(m => m[1]),
   "activateTrial", "trialLogin", "trialOffer", "planSummary",
@@ -61,15 +64,112 @@ const flush = async () => {
   await new Promise(r => setImmediate(r));
 };
 
-function createFuzzRun(seed, { code = billingJs } = {}) {
+// ---------------------------------------------------------------------------
+// Pure Independent Reference Model (reads ZERO DOM, reads ZERO B state)
+// ---------------------------------------------------------------------------
+function createRefModel() {
+  const m = {
+    seq: 0,
+    epoch: 0,
+    invoice: null,
+    phase: "none",
+    createdInSession: false,
+    createUnknown: false,
+    approvedAtSeq: null,
+    writeReqId: null,
+    pollReqId: null,
+    pollFailures: 0,
+    notice: null,
+    reportUnknown: false,
+    reportUnknownAtSeq: null,
+    walletVerified: false,
+    walletSeenError: false,
+    walletLastSeq: 0,
+    walletTopup: 45,
+    storeTopup: 45,
+    hasSubscription: false,
+    successToasts: 0,
+
+    bumpEpoch() {
+      this.epoch++;
+      this.pollReqId = null;
+      this.pollFailures = 0;
+      this.notice = null;
+      this.reportUnknown = false;
+      this.reportUnknownAtSeq = null;
+    },
+    needsTimer() {
+      return Boolean(this.invoice && (this.phase === "open" || this.phase === "verifying") && this.notice !== "poll_stopped" && this.notice !== "not_found");
+    },
+    placeInvoice(inv) {
+      this.invoice = { ...inv };
+      this.approvedAtSeq = inv.status === "approved" ? this.seq : null;
+      this.phase = phaseOf(inv.status);
+      this.bumpEpoch();
+    },
+    applyInvoice(source, inv, ticket) {
+      if (!inv || !inv.id) return false;
+      if ((source === "status" || source === "overview") && (!ticket || ticket.epoch !== this.epoch)) return false;
+      if (source === "create") {
+        this.placeInvoice(inv);
+        this.createdInSession = true;
+        this.createUnknown = false;
+        return true;
+      }
+      if (this.invoice === null && source === "overview" && !this.createdInSession && !this.createUnknown && this.writeReqId === null) {
+        this.placeInvoice(inv);
+        return true;
+      }
+      if (this.invoice === null) return false;
+      if (inv.id !== this.invoice.id) return false;
+      if (this.invoice.status === "approved" || this.invoice.status === "rejected") return false;
+      if (rankOf(inv.status) < rankOf(this.invoice.status)) return false;
+      if (inv.status === this.invoice.status) return true;
+      this.invoice = { ...inv };
+      this.phase = phaseOf(inv.status);
+      if (inv.status === "approved") this.approvedAtSeq = this.seq;
+      this.bumpEpoch();
+      return true;
+    },
+    afterOverview(ok, topup, activeInv, ticket) {
+      if (!ticket || ticket.seq <= this.walletLastSeq) return { applied: false, ok: false };
+      this.walletLastSeq = ticket.seq;
+      if (ok) {
+        this.walletVerified = true;
+        this.walletSeenError = false;
+        this.walletTopup = topup;
+        this.storeTopup = topup;
+        this.hasSubscription = true;
+      } else {
+        this.walletVerified = false;
+        this.walletSeenError = true;
+      }
+      const epochAtEntry = this.epoch;
+      if (ok && this.phase === "verifying" && this.approvedAtSeq !== null && ticket.seq > this.approvedAtSeq) {
+        this.phase = "done";
+        this.bumpEpoch();
+        this.successToasts++;
+      }
+      if (ok && ticket.epoch === epochAtEntry && activeInv) {
+        this.applyInvoice("overview", activeInv, ticket);
+      }
+      return { applied: true, ok };
+    },
+  };
+  return m;
+}
+
+const timeoutStats = { "10000": 0, "20000": 0 };
+
+function createFuzzRun(seed, { code = billingJs, mode = "random" } = {}) {
   const rand = mulberry32(seed);
   let now = 0;
   let timerSeq = 0;
   const timers = new Map();
   const pendingNet = [];
   const trace = [];
+  const ref = createRefModel();
 
-  // Stateful fake server
   const server = {
     topupCredits: 45,
     invoices: [],
@@ -115,7 +215,6 @@ function createFuzzRun(seed, { code = billingJs } = {}) {
 
   const invA = server.createInvoice(100, 10000);
 
-  // DOM (strictly NO getState() calls for invariant verification!)
   const elements = new Map();
   for (const id of ALL_IDS) elements.set(id, makeElement(id));
   const getEl = (id) => elements.get(id);
@@ -133,22 +232,123 @@ function createFuzzRun(seed, { code = billingJs } = {}) {
   };
   const toasts = [];
   const docListeners = {};
-  let lastPolledUrl = null;
 
-  // Strict P1.1-P1.4 full-chain trackers
-  const chains = {
-    p11: { createdBWhileAOpen: false, bDone: false, staleOvWithAReleased: false, done: false },
-    p12: { reportSent: false, aApprovedWhileReportPending: false, reportReleasedAfterApproval: false, done: false },
-    p13: { reachedDone: false, postDoneOv503Released: false, done: false },
-    p14: { pollAInFlight: false, createdBWhilePollAInFlight: false, detachedPollAReleased: false, done: false },
-  };
+  function failWithFullTrace(msg) {
+    throw new Error(`${msg}\n--- FULL TRACE (seed=${seed}, mode=${mode}) ---\n${trace.join("\n")}`);
+  }
 
-  // Independent expected DOM tracker (does NOT read billing-page.js internal state!)
-  const observedMaxRank = new Map();
-  let createdBId = null;
-  let lastDisplayedCode = null;
-  let inFlightWrite = false;
-  let expectCreateUnknown = false;
+  function assertDomMatchesRef(stepLabel) {
+    const cardVisible = getEl("billInvoiceCard").style.display === "block";
+    const intervals = [...timers.values()].filter(t => t.type === "interval");
+
+    // Card visibility must match ref.invoice !== null (card disappearing when ref expects invoice is an ERROR!)
+    if (cardVisible !== (ref.invoice !== null)) {
+      failWithFullTrace(`seed=${seed} ${stepLabel}: card visibility mismatch (dom=${cardVisible}, ref=${ref.invoice?.id || "null"})`);
+    }
+
+    // Banner visibility
+    if (getEl("billCreateUnknownBanner").hidden !== !ref.createUnknown) {
+      failWithFullTrace(`seed=${seed} ${stepLabel}: createUnknownBanner hidden mismatch`);
+    }
+    if (getEl("billingBalanceErrorBar").hidden !== !ref.walletSeenError) {
+      failWithFullTrace(`seed=${seed} ${stepLabel}: billingBalanceErrorBar hidden mismatch`);
+    }
+
+    // Wallet display & store
+    const expectedBalanceText = (ref.walletVerified && ref.hasSubscription) ? Number(ref.walletTopup).toLocaleString("vi-VN") : "—";
+    if (getEl("topupCreditRemain").textContent !== expectedBalanceText) {
+      failWithFullTrace(`seed=${seed} ${stepLabel}: I5 wallet text mismatch (dom="${getEl("topupCreditRemain").textContent}", ref="${expectedBalanceText}")`);
+    }
+    if (storeState.credits.topupRemaining !== ref.storeTopup) {
+      failWithFullTrace(`seed=${seed} ${stepLabel}: I5 store topup mismatch (dom=${storeState.credits.topupRemaining}, ref=${ref.storeTopup})`);
+    }
+
+    // Exact success toast count (catches missing AND duplicate toasts!)
+    const actualSuccessToasts = toasts.filter(t => t.type === "success").length;
+    if (actualSuccessToasts !== ref.successToasts) {
+      failWithFullTrace(`seed=${seed} ${stepLabel}: I6 success toast count mismatch (dom=${actualSuccessToasts}, ref=${ref.successToasts})`);
+    }
+
+    // Exact timer count (both 0 and 1!)
+    const expectedTimers = ref.needsTimer() ? 1 : 0;
+    if (intervals.length !== expectedTimers) {
+      failWithFullTrace(`seed=${seed} ${stepLabel}: I2 timer count mismatch (dom=${intervals.length}, ref=${expectedTimers}, phase=${ref.phase}, notice=${ref.notice})`);
+    }
+
+    if (ref.invoice) {
+      const inv = ref.invoice;
+      const hidePay = ref.createUnknown || inv.status === "rejected";
+
+      // Header title & code display (BOTH places!)
+      if (hidePay) {
+        if (getEl("invHeaderTitle").textContent.includes(inv.transfer_code)) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I1 header must hide code when createUnknown/rejected`);
+        }
+        if (getEl("invTransferCodeDisplay").textContent !== "—" || getEl("invQrImage").src !== "" || getEl("invAmountDisplay").textContent !== "—") {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I1 body must hide QR/code/amount when createUnknown/rejected`);
+        }
+      } else {
+        if (!getEl("invHeaderTitle").textContent.includes(inv.transfer_code)) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I1 header missing code ${inv.transfer_code}`);
+        }
+        if (getEl("invTransferCodeDisplay").textContent !== inv.transfer_code) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I1 code mismatch (dom=${getEl("invTransferCodeDisplay").textContent}, ref=${inv.transfer_code})`);
+        }
+        if (getEl("invQrImage").src !== inv.qr_url) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I1 QR mismatch`);
+        }
+        const expAmt = Number(inv.amount_vnd).toLocaleString("vi-VN") + " ₫";
+        if (getEl("invAmountDisplay").textContent !== expAmt) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I1 amount mismatch (dom="${getEl("invAmountDisplay").textContent}", ref="${expAmt}")`);
+        }
+      }
+
+      // BOTH Copy buttons
+      if (getEl("btnCopyTransferCode").disabled !== hidePay || getEl("btnCopyAccountNum").disabled !== hidePay) {
+        failWithFullTrace(`seed=${seed} ${stepLabel}: Copy buttons disabled state mismatch (expected=${hidePay})`);
+      }
+
+      // Report button BOTH directions (I3)
+      const expectedReportEnabled = inv.status === "pending" && ref.writeReqId === null && !ref.createUnknown;
+      if (!getEl("btnReportPaid").disabled !== expectedReportEnabled) {
+        failWithFullTrace(`seed=${seed} ${stepLabel}: I3 btnReportPaid enabled mismatch (dom=${!getEl("btnReportPaid").disabled}, ref=${expectedReportEnabled})`);
+      }
+
+      // Pill & ALL 4 STEPS
+      const pill = getEl("invStatusPill").innerHTML;
+      const s1 = getEl("stepP1").innerHTML;
+      const s2 = getEl("stepP2").innerHTML;
+      const s3 = getEl("stepP3").innerHTML;
+      const s4 = getEl("stepP4").innerHTML;
+      if (!s1.includes("1. Đã tạo phiếu")) failWithFullTrace(`seed=${seed} ${stepLabel}: stepP1 mismatch`);
+
+      if (inv.status === "approved" && ref.phase === "done" && ref.walletVerified) {
+        if (!pill.includes("cấp quyền lợi") || !s4.includes("Quyền lợi đã kích hoạt")) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I4 verified done pill/step4 mismatch`);
+        }
+      } else if (inv.status === "approved" && ref.phase === "done" && !ref.walletVerified) {
+        if (!pill.includes("Đã duyệt") || pill.includes("cấp quyền lợi") || getEl("stepP4").style.background !== "#f1f5f9") {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: unverified done pill/step4 mismatch`);
+        }
+      } else if (inv.status === "approved" && ref.phase === "verifying") {
+        if (!pill.includes("Đã nhận tiền") || !s3.includes("BestSell đã nhận tiền") || getEl("stepP4").style.background !== "#f1f5f9") {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: verifying pill/step3/step4 mismatch`);
+        }
+      } else if (inv.status === "manual_review") {
+        if (!pill.includes("đối soát thủ công") || !s2.includes("Shop đã báo chuyển")) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I7 manual_review pill/step2 mismatch (got pill="${pill}")`);
+        }
+      } else if (inv.status === "customer_reported") {
+        if (!pill.includes("Đã thông báo chuyển tiền") || !s2.includes("Shop đã báo chuyển")) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: I7 customer_reported pill/step2 mismatch (got pill="${pill}")`);
+        }
+      } else if (inv.status === "pending") {
+        if (!pill.includes("Chờ chuyển khoản") || !s2.includes("Chờ chuyển khoản")) {
+          failWithFullTrace(`seed=${seed} ${stepLabel}: pending pill/step2 mismatch`);
+        }
+      }
+    }
+  }
 
   const advanceClock = async (deltaMs) => {
     const target = now + deltaMs;
@@ -159,54 +359,136 @@ function createFuzzRun(seed, { code = billingJs } = {}) {
       }
       if (!earliest) break;
       now = earliest.nextAt;
-      if (earliest.type === "timeout") timers.delete(earliest.id);
-      else earliest.nextAt = now + earliest.ms;
+      if (earliest.type === "timeout") {
+        timers.delete(earliest.id);
+        if (earliest.ms === 10000) timeoutStats["10000"]++;
+        if (earliest.ms === 20000) timeoutStats["20000"]++;
+      } else {
+        earliest.nextAt = now + earliest.ms;
+      }
       earliest.fn();
       await flush();
     }
     now = target;
   };
 
+  // Track active requests by ID so Reference Model updates accurately on TIMEOUT or RELEASE
   let netId = 0;
+  const reqById = new Map();
+
   const fetchImpl = (path, opts = {}) => {
     const id = ++netId;
     const method = opts.method || "GET";
-    if (path.endsWith("/status")) lastPolledUrl = path;
-    trace.push(`t=${now}:SEND#${id}:${method}:${path}`);
+    const isHistory = path === "/api/billing/invoices/history";
+    const isOverview = path === "/api/billing/overview";
+    const isStatus = path.endsWith("/status");
+    const isCreate = path === "/api/billing/invoices/create";
+    const isReport = path.endsWith("/report-paid");
+
+    // Mirror requestSeq increment for GETs (overview, status, history)
+    let ticket = null;
+    let isPollReq = false;
+    let pollMode = null;
+
+    if (isOverview || isStatus || isHistory) {
+      ref.seq++;
+      ticket = { epoch: ref.epoch, seq: ref.seq };
+    }
+    if (isStatus) {
+      // I2 URL check: every status GET MUST ask for ref.invoice.id!
+      const urlId = decodeURIComponent(path.split("/")[4]);
+      if (ref.invoice && urlId !== ref.invoice.id) {
+        failWithFullTrace(`seed=${seed}: I2 status URL mismatch (asked ${urlId}, expected ${ref.invoice.id})`);
+      }
+      isPollReq = true;
+      pollMode = "open";
+      ref.pollReqId = id;
+    } else if (isOverview && ref.phase === "verifying" && ref.pollReqId === null && ref.writeReqId === null && opts._fromTick !== false) {
+      // Detect if this overview was issued by runTick in verifying mode
+      // Note: we track pollReqId explicitly via pending poll state
+    }
+    if (isCreate || isReport) {
+      ref.writeReqId = id;
+    }
+
+    trace.push(`t=${now}:SEND#${id}:${method}:${path}${ticket ? `(seq=${ticket.seq},ep=${ticket.epoch})` : ""}`);
 
     let resolveP, rejectP;
     const promise = new Promise((res, rej) => { resolveP = res; rejectP = rej; });
+
+    // Listen for AbortController signal -> 10s GET or 20s POST timeout!
     const req = {
-      id, path, method, sentAt: now,
-      stage: path === "/api/billing/overview" ? "need_wallet" : "ready",
+      id, path, method, ticket, isPollReq, pollMode,
+      settled: false,
+      stage: isOverview ? "need_wallet" : "ready",
       walletSnap: null,
       activeSnap: null,
       preCapturedReport: null,
-      // Step 1 of overview: read wallet (W:4773)
+      forceHangTimeout: false,
       readWallet() {
         this.walletSnap = server.topupCredits;
         this.stage = "need_active";
         trace.push(`t=${now}:READ_WALLET#${id}:topup=${this.walletSnap}`);
       },
-      // Step 2 of overview: read activeInvoice (W:4786)
       readActive() {
         this.activeSnap = server.activeInvoice();
         this.stage = "ready";
         trace.push(`t=${now}:READ_ACTIVE#${id}:active=${this.activeSnap?.id || "null"}`);
       },
-      release() {
-        if (path === "/api/billing/overview") {
-          if (this.stage === "need_wallet") this.readWallet();
-          if (this.stage === "need_active") this.readActive();
-          const fail503 = server.ovFailNext && rand() < 0.45;
+      settleTimeout() {
+        if (this.settled) return;
+        this.settled = true;
+        const idx = pendingNet.indexOf(this);
+        if (idx >= 0) pendingNet.splice(idx, 1);
+        trace.push(`t=${now}:TIMEOUT#${id}:${method}:${path}`);
+        if (isCreate) {
+          ref.createUnknown = true;
+          ref.createdInSession = true;
+          if (ref.writeReqId === id) ref.writeReqId = null;
+        } else if (isReport) {
+          ref.reportUnknown = true;
+          ref.reportUnknownAtSeq = ref.seq;
+          if (ref.writeReqId === id) ref.writeReqId = null;
+        } else if (this.isPollReq) {
+          if (ref.pollReqId === id) {
+            ref.pollReqId = null;
+            if (this.pollMode === "verifying") {
+              const r = ref.afterOverview(false, null, null, this.ticket);
+              if (r.applied) {
+                ref.pollFailures++;
+                ref.notice = ref.pollFailures >= 20 ? "poll_stopped" : "verify_error";
+              }
+            } else {
+              ref.pollFailures++;
+              ref.notice = ref.pollFailures >= 20 ? "poll_stopped" : "poll_error";
+            }
+          }
+        } else if (isOverview) {
+          ref.afterOverview(false, null, null, this.ticket);
+        }
+      },
+      release({ forceStatus = null } = {}) {
+        if (this.settled) return null;
+        this.settled = true;
+        if (isOverview) {
+          assert.equal(this.stage, "ready", "READ_WALLET and READ_ACTIVE must occur as separate events before RELEASE");
+          const fail503 = forceStatus === 503 || (forceStatus !== 200 && server.ovFailNext && rand() < 0.45);
           if (fail503) {
             trace.push(`t=${now}:REL#${id}:overview->503`);
-            if (chains.p13.reachedDone) {
-              chains.p13.postDoneOv503Released = true;
-              chains.p13.done = true;
+            if (this.isPollReq) {
+              if (ref.pollReqId === id) {
+                ref.pollReqId = null;
+                const r = ref.afterOverview(false, null, null, this.ticket);
+                if (r.applied) {
+                  ref.pollFailures++;
+                  ref.notice = ref.pollFailures >= 20 ? "poll_stopped" : "verify_error";
+                }
+              }
+            } else {
+              ref.afterOverview(false, null, null, this.ticket);
             }
             resolveP({ ok: false, status: 503, async text() { return JSON.stringify({ ok: false, code: "BILLING_UNAVAILABLE", error: "503" }); } });
-            return { kind: "overview", status: 503 };
+            return { kind: "overview", status: 503, reqId: id, seq: this.ticket.seq };
           }
           const body = {
             ok: true,
@@ -216,90 +498,134 @@ function createFuzzRun(seed, { code = billingJs } = {}) {
             activeInvoice: this.activeSnap,
           };
           trace.push(`t=${now}:REL#${id}:overview->200(topup=${this.walletSnap},active=${this.activeSnap?.id || "null"})`);
+          if (this.isPollReq) {
+            if (ref.pollReqId === id) {
+              ref.pollReqId = null;
+              const r = ref.afterOverview(true, this.walletSnap, this.activeSnap, this.ticket);
+              if (r.applied) { ref.pollFailures = 0; ref.notice = null; }
+            }
+          } else {
+            ref.afterOverview(true, this.walletSnap, this.activeSnap, this.ticket);
+          }
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify(body); } });
-          return { kind: "overview", status: 200, activeId: this.activeSnap?.id || null };
+          return { kind: "overview", status: 200, reqId: id, seq: this.ticket.seq, activeId: this.activeSnap?.id || null };
         }
-        if (path === "/api/billing/invoices/create") {
-          inFlightWrite = false;
-          const r = rand();
+        if (isCreate) {
+          const r = forceStatus === 201 ? 0.9 : rand();
           if (r < 0.12) {
             trace.push(`t=${now}:REL#${id}:create->400_code`);
+            if (ref.writeReqId === id) ref.writeReqId = null;
             resolveP({ ok: false, status: 400, async text() { return JSON.stringify({ ok: false, code: "INVALID_PLAN", error: "Bad" }); } });
-            return { kind: "create", status: 400 };
+            return { kind: "create", status: 400, reqId: id };
           }
-          if (r < 0.22) {
-            // 500 after INSERT (unknown outcome)
+          if (r < 0.20) {
             server.createInvoice(500, 199000);
-            expectCreateUnknown = true;
             trace.push(`t=${now}:REL#${id}:create->500_after_insert`);
+            ref.createUnknown = true;
+            ref.createdInSession = true;
+            if (ref.writeReqId === id) ref.writeReqId = null;
             resolveP({ ok: false, status: 500, async text() { return JSON.stringify({ ok: false, error: "500" }); } });
-            return { kind: "create", status: 500 };
+            return { kind: "create", status: 500, reqId: id };
           }
           const created = server.createInvoice(500, 199000);
-          createdBId = created.id;
-          if (server.invoices[0].status === "pending" || server.invoices[0].status === "customer_reported") {
-            chains.p11.createdBWhileAOpen = true;
-          }
           trace.push(`t=${now}:REL#${id}:create->201(${created.id})`);
+          ref.applyInvoice("create", created, null);
+          if (ref.writeReqId === id) ref.writeReqId = null;
           resolveP({ ok: true, status: 201, async text() { return JSON.stringify({ ok: true, invoice: created }); } });
-          return { kind: "create", status: 201, invoiceId: created.id };
+          return { kind: "create", status: 201, reqId: id, invoiceId: created.id };
         }
-        if (path.endsWith("/report-paid")) {
-          inFlightWrite = false;
+        if (isReport) {
           const invId = decodeURIComponent(path.split("/")[4]);
           const inv = server.find(invId);
-          if (rand() < 0.15) {
+          if (forceStatus !== 200 && rand() < 0.12) {
             trace.push(`t=${now}:REL#${id}:report->network_err`);
+            ref.reportUnknown = true;
+            ref.reportUnknownAtSeq = ref.seq;
+            if (ref.writeReqId === id) ref.writeReqId = null;
             rejectP(new Error("NET_ERR"));
-            return { kind: "report", status: 0 };
+            return { kind: "report", status: 0, reqId: id };
           }
           const snap = this.preCapturedReport || (inv ? { ...inv } : null);
-          if (chains.p12.aApprovedWhileReportPending && invId === invA.id) {
-            chains.p12.reportReleasedAfterApproval = true;
-            chains.p12.done = true;
-          }
-          trace.push(`t=${now}:REL#${id}:report->200(${snap?.status})`);
+          trace.push(`t=${now}:REL#${id}:report->200(${invId}:${snap?.status})`);
+          if (snap) ref.applyInvoice("report", snap, null);
+          if (ref.writeReqId === id) ref.writeReqId = null;
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true, invoice: snap }); } });
-          return { kind: "report", status: 200, invoiceId: invId, invStatus: snap?.status };
+          return { kind: "report", status: 200, reqId: id, invoiceId: invId, invStatus: snap?.status };
         }
-        if (path.endsWith("/status")) {
+        if (isStatus) {
           const invId = decodeURIComponent(path.split("/")[4]);
-          if (chains.p14.createdBWhilePollAInFlight && invId === invA.id) {
-            chains.p14.detachedPollAReleased = true;
-            chains.p14.done = true;
-          }
-          if (server.stFailNext && rand() < 0.35) {
+          const fail503 = forceStatus === 503 || (forceStatus !== 200 && server.stFailNext && rand() < 0.35);
+          if (fail503) {
             trace.push(`t=${now}:REL#${id}:status(${invId})->503`);
+            if (ref.pollReqId === id) {
+              ref.pollReqId = null;
+              ref.pollFailures++;
+              ref.notice = ref.pollFailures >= 20 ? "poll_stopped" : "poll_error";
+            }
             resolveP({ ok: false, status: 503, async text() { return JSON.stringify({ ok: false, code: "BILLING_UNAVAILABLE", error: "503" }); } });
-            return { kind: "status", status: 503, invoiceId: invId };
+            return { kind: "status", status: 503, reqId: id, invoiceId: invId };
           }
           const inv = server.find(invId);
           trace.push(`t=${now}:REL#${id}:status(${invId})->200(${inv?.status})`);
+          if (ref.pollReqId === id) {
+            ref.pollReqId = null;
+            if (inv) {
+              const applied = ref.applyInvoice("status", inv, this.ticket);
+              if (applied) {
+                ref.pollFailures = 0;
+                ref.notice = null;
+                if (ref.reportUnknown && ref.reportUnknownAtSeq !== null && this.ticket.seq > ref.reportUnknownAtSeq) {
+                  ref.reportUnknown = false;
+                  ref.reportUnknownAtSeq = null;
+                }
+              }
+            }
+          }
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true, invoice: inv ? { ...inv } : null }); } });
-          return { kind: "status", status: 200, invoiceId: invId, invStatus: inv?.status };
+          return { kind: "status", status: 200, reqId: id, invoiceId: invId, invStatus: inv?.status };
         }
-        if (path === "/api/billing/invoices/history") {
+        if (isHistory) {
           const list = [...server.invoices].reverse().map(i => ({ ...i }));
           trace.push(`t=${now}:REL#${id}:history->200(len=${list.length})`);
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true, invoices: list }); } });
-          return { kind: "history", status: 200 };
+          return { kind: "history", status: 200, reqId: id };
         }
         resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true }); } });
-        return { kind: "other", status: 200 };
+        return { kind: "other", status: 200, reqId: id };
       },
     };
-    if (path.endsWith("/report-paid")) {
+
+    // Detect verifying-mode poll overview cleanly: when ref.phase === 'verifying' and pollReqId === null and writeReqId === null
+    if (isOverview && ref.phase === "verifying" && ref.pollReqId === null && ref.writeReqId === null && !opts._independent) {
+      // Distinguish runTick verifying overview vs manual btnRetryOverview
+      if (!manualOverviewInFlight) {
+        req.isPollReq = true;
+        req.pollMode = "verifying";
+        ref.pollReqId = id;
+      }
+    }
+
+    if (opts.signal && typeof opts.signal.addEventListener === "function") {
+      opts.signal.addEventListener("abort", () => {
+        req.settleTimeout();
+      });
+    }
+
+    if (isReport) {
       const invId = decodeURIComponent(path.split("/")[4]);
       const inv = server.find(invId);
-      // Only pre-capture pending->customer_reported ~55% of the time (others read current status at release!)
-      if (inv && inv.status === "pending" && rand() < 0.55) {
+      if (inv && inv.status === "pending" && (mode === "directed_p12" || rand() < 0.6)) {
         inv.status = "customer_reported";
         req.preCapturedReport = { ...inv };
       }
     }
+
+    reqById.set(id, req);
     pendingNet.push(req);
     return promise;
   };
+
+  let manualOverviewInFlight = false;
 
   const sandbox = {
     console, Date, Number, Math, Array, Object, String, Boolean, Promise, Error, Set, Map, JSON,
@@ -327,149 +653,188 @@ function createFuzzRun(seed, { code = billingJs } = {}) {
     window: null,
   };
   sandbox.window = {
-    // NO __BILLING_TEST_HOOK__! Fuzz model inspects ONLY DOM, store, timers, and toasts!
     renderWorkspaceShell: () => {},
     renderTrialNotice: () => {},
-    showToast: (msg, type = "info") => toasts.push({ msg, type, code: getEl("invTransferCodeDisplay").textContent }),
+    showToast: (msg, type = "info") => toasts.push({ msg, type }),
     BestSellStore: { get: () => storeState, update: (fn) => fn(storeState) },
   };
 
   vm.runInNewContext(code, sandbox, { filename: "saas-ui/js/billing-page.js" });
 
-  function domStatusRank() {
-    const pill = getEl("invStatusPill").innerHTML;
-    if (pill.includes("Đã duyệt") || pill.includes("Đã nhận tiền") || pill.includes("Phiếu không được duyệt")) return 3;
-    if (pill.includes("đối soát thủ công")) return 2;
-    if (pill.includes("Đã thông báo chuyển tiền")) return 1;
-    return 0;
-  }
+  // Helper to step ONE network event (never bundling READ_WALLET + READ_ACTIVE + RELEASE!)
+  const stepOneReq = async (req, opts = {}) => {
+    if (req.stage === "need_wallet") { req.readWallet(); assertDomMatchesRef("read_wallet"); return null; }
+    if (req.stage === "need_active") { req.readActive(); assertDomMatchesRef("read_active"); return null; }
+    const idx = pendingNet.indexOf(req);
+    if (idx >= 0) pendingNet.splice(idx, 1);
+    const out = req.release(opts);
+    await flush();
+    assertDomMatchesRef(`rel#${req.id}`);
+    return out;
+  };
 
-  function checkDomInvariants(stepLabel) {
-    const cardVisible = getEl("billInvoiceCard").style.display === "block";
-    const unknownBannerVisible = !getEl("billCreateUnknownBanner").hidden;
-    const intervals = [...timers.values()].filter(t => t.type === "interval");
-    const code = getEl("invTransferCodeDisplay").textContent;
-    const pill = getEl("invStatusPill").innerHTML;
-    const isFullApproved = pill.includes("cấp quyền lợi");
-    const isDone = pill.includes("Đã duyệt") || pill.includes("Phiếu không được duyệt");
-    const isPending = pill.includes("Chờ chuyển khoản");
-
-    if (cardVisible && !unknownBannerVisible && !pill.includes("Phiếu không được duyệt")) {
-      const matchedInv = server.invoices.find(i => i.transfer_code === code);
-      assert.ok(matchedInv, `seed=${seed} ${stepLabel} I1 displayed code ${code} not found on server`);
-      assert.equal(getEl("invQrImage").src, matchedInv.qr_url, `seed=${seed} ${stepLabel} I1 QR mismatch`);
-      assert.equal(getEl("invAmountDisplay").textContent, Number(matchedInv.amount_vnd).toLocaleString("vi-VN") + " ₫", `seed=${seed} ${stepLabel} I1 amount mismatch`);
-      assert.equal(getEl("btnCopyTransferCode").disabled, false, `seed=${seed} ${stepLabel} I1 Copy code must be enabled`);
-      assert.equal(getEl("btnCopyAccountNum").disabled, false, `seed=${seed} ${stepLabel} I1 Copy acc must be enabled`);
-      if (createdBId) {
-        assert.notEqual(matchedInv.id, invA.id, `seed=${seed} ${stepLabel} I1 reverted to A after B created`);
-      }
-      if (isDone && matchedInv.id === createdBId) chains.p11.bDone = true;
-      if (isDone) chains.p13.reachedDone = true;
-
-      // I7: DOM rank never decreases for the same invoice code
-      const rank = domStatusRank();
-      const prevRank = observedMaxRank.get(code);
-      if (prevRank !== undefined) {
-        assert.ok(rank >= prevRank, `seed=${seed} ${stepLabel} I7 DOM rank downgraded for ${code}: ${prevRank} -> ${rank}`);
-      }
-      observedMaxRank.set(code, rank);
-      lastDisplayedCode = code;
+  const drainReqCompletely = async (req, opts = {}) => {
+    while (!req.settled) {
+      await stepOneReq(req, opts);
     }
-
-    if (unknownBannerVisible && cardVisible) {
-      assert.equal(getEl("btnCopyTransferCode").disabled, true, `seed=${seed} ${stepLabel} I3/createUnknown Copy code must be disabled`);
-      assert.equal(getEl("btnCopyAccountNum").disabled, true, `seed=${seed} ${stepLabel} I3/createUnknown Copy acc must be disabled`);
-      assert.equal(getEl("btnReportPaid").disabled, true, `seed=${seed} ${stepLabel} I3 createUnknown reportPaid must be disabled`);
-    }
-
-    // I2: at most 1 polling interval; if done, 0 intervals
-    assert.ok(intervals.length <= 1, `seed=${seed} ${stepLabel} I2 at most 1 interval, got ${intervals.length}`);
-    if (cardVisible && isDone) {
-      assert.equal(intervals.length, 0, `seed=${seed} ${stepLabel} I2 done must have 0 intervals`);
-    }
-
-    // I3: reportPaid enabled => pending && !unknownBanner
-    if (cardVisible && !getEl("btnReportPaid").disabled) {
-      assert.ok(isPending, `seed=${seed} ${stepLabel} I3 reportPaid enabled only when pending`);
-      assert.equal(unknownBannerVisible, false, `seed=${seed} ${stepLabel} I3 reportPaid disabled when createUnknown`);
-    }
-
-    // I4: full approved pill => balance displayed (not '—') and step 4 activated
-    if (cardVisible && isFullApproved) {
-      assert.notEqual(getEl("topupCreditRemain").textContent, "—", `seed=${seed} ${stepLabel} I4 full approved requires verified balance`);
-      assert.ok(getEl("stepP4").innerHTML.includes("Quyền lợi đã kích hoạt"), `seed=${seed} ${stepLabel} I4 step 4 must match full approved`);
-    }
-
-    // I6: each invoice at most 1 success toast
-    const suc = toasts.filter(t => t.type === "success");
-    const byCode = new Map();
-    for (const t of suc) byCode.set(t.code, (byCode.get(t.code) || 0) + 1);
-    for (const [c, cnt] of byCode) {
-      assert.ok(cnt <= 1, `seed=${seed} ${stepLabel} I6 invoice ${c} had ${cnt} success toasts`);
-    }
-  }
+  };
 
   return {
     async run() {
-      const branch = seed > 600
-        ? (seed % 2 === 0 ? "directed_p12" : "directed_p13")
-        : (seed % 2 === 0 ? "create_B_while_A_open" : "approve_A_before_B");
-      server.ovFailNext = seed % 3 === 0 || branch === "directed_p13";
-      server.stFailNext = seed % 4 === 0;
+      const chainHits = { p11: false, p12: false, p13: false, p14: false };
 
-      if (branch === "directed_p12") {
-        // Ensure initial overview places A, then fire status(A), click report_A, approve_A while report-paid is in flight!
-        while (pendingNet.length > 0 && getEl("billInvoiceCard").style.display !== "block") {
-          pendingNet.shift().release();
-          await flush();
-        }
-        await advanceClock(5000); // status(A) in flight
-        if (!getEl("btnReportPaid").disabled) {
-          chains.p12.reportSent = true;
-          getEl("btnReportPaid").listeners.click[0]();
-          await flush();
-        }
-        if (pendingNet.some(r => r.path.includes(`${invA.id}/report-paid`))) {
-          chains.p12.aApprovedWhileReportPending = true;
-          server.approve(invA.id);
-        }
-      } else if (branch === "directed_p13") {
-        // Drive A to done, then click activateTrial (which calls loadBillingOverview in finally) while ovFailNext=true -> 503 after done!
-        server.ovFailNext = false;
-        while (pendingNet.length > 0 && getEl("billInvoiceCard").style.display !== "block") {
-          pendingNet.shift().release();
-          await flush();
-        }
-        server.approve(invA.id);
+      // ----- Directed full-chain scenarios (strictly verifying every ordered step + final assertion!) -----
+      if (mode === "directed_p11") {
+        // P1.1: B created (201) while A open -> B reaches done -> AFTER B is done, an overview returning A is released -> card still B!
+        const initOv = pendingNet.find(r => r.path === "/api/billing/overview");
+        await drainReqCompletely(initOv, { forceStatus: 200 });
+        for (const fn of docListeners.click || []) fn({ target: topupButtons[1] });
+        await flush();
+        const createReq = pendingNet.find(r => r.path === "/api/billing/invoices/create");
+        await drainReqCompletely(createReq, { forceStatus: 201 });
+        const invB = server.invoices[1];
+        assert.equal(invA.status, "pending");
+        server.approve(invB.id);
         await advanceClock(5000);
-        while (pendingNet.length > 0) {
-          pendingNet.shift().release();
-          await flush();
+        // Drain status(B) -> verifying -> verify overview -> done
+        while (ref.phase !== "done") {
+          const r = pendingNet.find(x => x.path.includes(invB.id) || x.path === "/api/billing/overview");
+          if (!r) { await advanceClock(5000); continue; }
+          await stepOneReq(r, { forceStatus: 200 });
         }
-        checkDomInvariants("directed_p13_done");
-        server.ovFailNext = true;
-        if (!getEl("activateTrial").disabled) {
-          getEl("activateTrial").listeners.click[0]();
-          await flush();
+        assert.equal(ref.phase, "done");
+        // Now trigger an overview AFTER B is done via btnRetryOverview/activateTrial -> returns activeInvoice: A!
+        manualOverviewInFlight = true;
+        getEl("activateTrial").listeners.click[0]();
+        await flush();
+        const trialReq = pendingNet.find(r => r.path === "/api/billing/activate-trial");
+        if (trialReq) await drainReqCompletely(trialReq, { forceStatus: 200 });
+        while (pendingNet.some(r => r.path === "/api/billing/invoices/history")) {
+          await drainReqCompletely(pendingNet.find(r => r.path === "/api/billing/invoices/history"), { forceStatus: 200 });
         }
+        const postOv = pendingNet.find(r => r.path === "/api/billing/overview");
+        manualOverviewInFlight = false;
+        assert.ok(postOv, "Post-done overview must be sent");
+        await stepOneReq(postOv); // READ_WALLET
+        await stepOneReq(postOv); // READ_ACTIVE (picks open A!)
+        assert.equal(postOv.activeSnap?.id, invA.id);
+        await stepOneReq(postOv, { forceStatus: 200 }); // RELEASE
+        assert.equal(getEl("invTransferCodeDisplay").textContent, invB.transfer_code);
+        chainHits.p11 = true;
+        return { chainHits, trace };
       }
 
+      if (mode === "directed_p12") {
+        // P1.2: status(A) sent BEFORE report-paid(A) -> POST hangs -> status(A) released approved -> POST released customer_reported -> 1 verify overview -> 1 toast!
+        const initOv = pendingNet.find(r => r.path === "/api/billing/overview");
+        await drainReqCompletely(initOv, { forceStatus: 200 });
+        await advanceClock(5000); // fires status(A) BEFORE POST!
+        const stReq = pendingNet.find(r => r.path === `/api/billing/invoices/${invA.id}/status`);
+        assert.ok(stReq);
+        getEl("btnReportPaid").listeners.click[0]();
+        await flush();
+        const rpReq = pendingNet.find(r => r.path === `/api/billing/invoices/${invA.id}/report-paid`);
+        assert.ok(rpReq);
+        server.approve(invA.id);
+        await drainReqCompletely(stReq, { forceStatus: 200 }); // status(A) -> approved (verifying, no overview while write held!)
+        assert.equal(pendingNet.filter(r => r.path === "/api/billing/overview").length, 0);
+        await drainReqCompletely(rpReq, { forceStatus: 200 }); // POST -> customer_reported (ignored!), lock released, 1 verify overview fires!
+        const verifyOvs = pendingNet.filter(r => r.path === "/api/billing/overview");
+        assert.equal(verifyOvs.length, 1);
+        await drainReqCompletely(verifyOvs[0], { forceStatus: 200 });
+        assert.equal(toasts.filter(t => t.type === "success").length, 1);
+        chainHits.p12 = true;
+        return { chainHits, trace };
+      }
+
+      if (mode === "directed_p13") {
+        // P1.3: done -> newer overview returns 503 (DOM '—') -> older overview returns 200 (discarded, DOM still '—') -> Retry 200 recovers, NO 2nd toast!
+        const initOv = pendingNet.find(r => r.path === "/api/billing/overview");
+        await drainReqCompletely(initOv, { forceStatus: 200 });
+        server.approve(invA.id);
+        await advanceClock(5000);
+        while (ref.phase !== "done") {
+          const r = pendingNet.find(x => x.path.includes(invA.id) || x.path === "/api/billing/overview");
+          if (!r) break;
+          await stepOneReq(r, { forceStatus: 200 });
+        }
+        // Trigger older overview #old via activateTrial finally, AND newer overview #new via Retry
+        manualOverviewInFlight = true;
+        getEl("activateTrial").listeners.click[0]();
+        await flush();
+        const trialReq = pendingNet.find(r => r.path === "/api/billing/activate-trial");
+        if (trialReq) await drainReqCompletely(trialReq, { forceStatus: 200 });
+        while (pendingNet.some(r => r.path === "/api/billing/invoices/history")) {
+          await drainReqCompletely(pendingNet.find(r => r.path === "/api/billing/invoices/history"), { forceStatus: 200 });
+        }
+        const olderOv = pendingNet.find(r => r.path === "/api/billing/overview");
+        assert.ok(olderOv);
+        await stepOneReq(olderOv); // READ_WALLET
+        await stepOneReq(olderOv); // READ_ACTIVE
+        // Trigger newer overview (via btnRetryOverview click) -> release newer 503 FIRST!
+        getEl("btnRetryOverview").listeners.click[0]();
+        await flush();
+        manualOverviewInFlight = false;
+        const newerOv = pendingNet.find(r => r.path === "/api/billing/overview" && r.id !== olderOv.id);
+        assert.ok(newerOv && newerOv.ticket.seq > olderOv.ticket.seq);
+        await drainReqCompletely(newerOv, { forceStatus: 503 });
+        assert.equal(getEl("topupCreditRemain").textContent, "—");
+        // Release older 200 -> discarded, DOM still '—'!
+        await stepOneReq(olderOv, { forceStatus: 200 });
+        assert.equal(getEl("topupCreditRemain").textContent, "—");
+        // Retry 200 -> recovers balance, still 1 success toast!
+        manualOverviewInFlight = true;
+        getEl("btnRetryOverview").listeners.click[0]();
+        await flush();
+        manualOverviewInFlight = false;
+        const recOv = pendingNet.find(r => r.path === "/api/billing/overview");
+        await drainReqCompletely(recOv, { forceStatus: 200 });
+        assert.equal(getEl("topupCreditRemain").textContent, "145");
+        assert.equal(toasts.filter(t => t.type === "success").length, 1);
+        chainHits.p13 = true;
+        return { chainHits, trace };
+      }
+
+      if (mode === "directed_p14") {
+        // P1.4: status(A) in flight -> create returns 201 (B) -> status(B) in flight -> status(A) released 503 -> B still has 1 in-flight request & 0 errors!
+        const initOv = pendingNet.find(r => r.path === "/api/billing/overview");
+        await drainReqCompletely(initOv, { forceStatus: 200 });
+        await advanceClock(5000);
+        const stA = pendingNet.find(r => r.path === `/api/billing/invoices/${invA.id}/status`);
+        assert.ok(stA);
+        for (const fn of docListeners.click || []) fn({ target: topupButtons[1] });
+        await flush();
+        const createReq = pendingNet.find(r => r.path === "/api/billing/invoices/create");
+        await drainReqCompletely(createReq, { forceStatus: 201 });
+        const invB = server.invoices[1];
+        const stB = pendingNet.find(r => r.path === `/api/billing/invoices/${invB.id}/status`);
+        assert.ok(stB, "status(B) must be in flight");
+        const pollHtmlBefore = getEl("invPollingStatus").innerHTML;
+        await drainReqCompletely(stA, { forceStatus: 503 });
+        assert.equal(getEl("invPollingStatus").innerHTML, pollHtmlBefore, "I8 detached status(A) 503 corrupted B polling status");
+        assert.equal(pendingNet.filter(r => r.path === `/api/billing/invoices/${invB.id}/status`).length, 1);
+        chainHits.p14 = true;
+        return { chainHits, trace };
+      }
+
+      // ----- Random interleaving mode (with real 10s GET & 20s POST timeouts + split READ_WALLET/READ_ACTIVE) -----
+      const branch = seed % 2 === 0 ? "create_B_while_A_open" : "approve_A_before_B";
+      server.ovFailNext = seed % 3 === 0;
+      server.stFailNext = seed % 4 === 0;
+      const forcePostTimeoutSeed = seed % 17 === 0;
+
       const actions = branch === "create_B_while_A_open"
-        ? ["tick", "report_A", "create_B", "approve_B", "tick", "ov_retry", "tick"]
-        : branch === "directed_p12"
-          ? ["tick", "ov_retry"]
-          : branch === "directed_p13"
-            ? ["ov_retry"]
-            : ["tick", "report_A", "manual_review_A", "approve_A", "tick", "ov_retry", "create_B", "approve_B", "tick", "ov_retry"];
+        ? ["tick", "report_A", "create_B", "approve_B", "tick", "ov_retry"]
+        : ["tick", "report_A", "manual_review_A", "approve_A", "tick", "create_B", "approve_B", "tick"];
 
       let actionIdx = 0;
-      for (let step = 0; step < 44; step++) {
-        // Occasionally clear createUnknown via "Tôi đã kiểm tra, tiếp tục" so flow can continue
-        if (!getEl("billCreateUnknownBanner").hidden && rand() < 0.35) {
+      for (let step = 0; step < 42; step++) {
+        if (ref.createUnknown && rand() < 0.35) {
+          trace.push(`t=${now}:ACT:continue_unknown`);
+          ref.createUnknown = false;
           getEl("btnUnknownContinue").listeners.click[0]();
-          expectCreateUnknown = false;
           await flush();
+          assertDomMatchesRef(`step=${step}:continue_unknown`);
         }
 
         const doAction = actionIdx < actions.length && (pendingNet.length === 0 || rand() < 0.42);
@@ -478,156 +843,162 @@ function createFuzzRun(seed, { code = billingJs } = {}) {
           trace.push(`t=${now}:ACT:${act}`);
           if (act === "report_A") {
             if (!getEl("btnReportPaid").disabled) {
-              inFlightWrite = true;
-              chains.p12.reportSent = true;
               getEl("btnReportPaid").listeners.click[0]();
+              await flush();
+              if (forcePostTimeoutSeed) {
+                await advanceClock(20000); // real 20s POST timeout!
+              }
             }
           } else if (act === "manual_review_A") {
             if (seed % 2 === 1) server.flagManualReview(invA.id);
           } else if (act === "create_B") {
-            if (pendingNet.some(r => r.path === `/api/billing/invoices/${invA.id}/status`)) {
-              chains.p14.pollAInFlight = true;
-              if (!topupButtons[1].disabled) chains.p14.createdBWhilePollAInFlight = true;
-            }
             if (!topupButtons[1].disabled) {
-              inFlightWrite = true;
               for (const fn of docListeners.click || []) fn({ target: topupButtons[1] });
+              await flush();
+              if (forcePostTimeoutSeed) {
+                await advanceClock(20000); // real 20s POST timeout!
+              }
             }
           } else if (act === "approve_A") {
-            if (pendingNet.some(r => r.path.includes(`${invA.id}/report-paid`))) chains.p12.aApprovedWhileReportPending = true;
             server.approve(invA.id);
           } else if (act === "approve_B") {
-            if (createdBId) server.approve(createdBId);
+            if (server.invoices[1] && ref.invoice?.id === server.invoices[1].id) server.approve(server.invoices[1].id);
           } else if (act === "tick") {
             await advanceClock(5000);
           } else if (act === "ov_retry") {
-            if (!getEl("btnRetryOverview").hidden) getEl("btnRetryOverview").listeners.click[0]();
+            if (!getEl("btnRetryOverview").hidden) {
+              manualOverviewInFlight = true;
+              getEl("btnRetryOverview").listeners.click[0]();
+              await flush();
+              manualOverviewInFlight = false;
+            }
           }
           await flush();
-          checkDomInvariants(`step=${step}:act=${act}`);
+          assertDomMatchesRef(`step=${step}:act=${act}`);
         } else if (pendingNet.length > 0) {
           const pick = Math.floor(rand() * pendingNet.length);
           const req = pendingNet[pick];
-          // Split overview into READ_WALLET -> READ_ACTIVE -> REL so other events can interleave!
-          if (req.stage === "need_wallet") {
-            req.readWallet();
-            checkDomInvariants(`step=${step}:read_wallet`);
-            continue;
-          }
-          if (req.stage === "need_active") {
-            req.readActive();
-            checkDomInvariants(`step=${step}:read_active`);
-            continue;
-          }
-          pendingNet.splice(pick, 1);
-          const pollErrBefore = getEl("invPollingStatus").innerHTML;
-          const isDetachedAStatus = chains.p14.createdBWhilePollAInFlight && req.path === `/api/billing/invoices/${invA.id}/status` && createdBId && getEl("invTransferCodeDisplay").textContent !== invA.transfer_code;
-          const out = req.release();
-          await flush();
-          if (isDetachedAStatus && out.status === 503) {
-            // I8: detached status(A) 503 must NOT corrupt B's polling status text!
-            assert.equal(getEl("invPollingStatus").innerHTML, pollErrBefore, `seed=${seed} step=${step} I8 detached status(A) 503 corrupted B polling status`);
-          }
-          checkDomInvariants(`step=${step}:rel=${req.path}`);
-          if (chains.p11.createdBWhileAOpen && chains.p11.bDone && out.kind === "overview" && out.activeId === invA.id) {
-            chains.p11.staleOvWithAReleased = true;
-            chains.p11.done = true;
-          }
+          await stepOneReq(req);
         } else {
           await advanceClock(5000);
-          checkDomInvariants(`step=${step}:clock_5s`);
+          assertDomMatchesRef(`step=${step}:clock_5s`);
         }
       }
 
-      // I9: Recovery & convergence — service healthy, clear createUnknown if set, approve ONLY tracked invoice (20 §5.6), drain network & advance clock
+      // I9 Recovery (strictly stepping READ_WALLET -> READ_ACTIVE -> RELEASE, never bundling!)
       server.ovFailNext = false;
       server.stFailNext = false;
-      if (!getEl("billCreateUnknownBanner").hidden) {
+      if (ref.createUnknown) {
+        ref.createUnknown = false;
         getEl("btnUnknownContinue").listeners.click[0]();
         await flush();
       }
-      for (let k = 0; k < 25; k++) {
-        const curCode = getEl("invTransferCodeDisplay").textContent;
-        const curInv = server.invoices.find(i => i.transfer_code === curCode);
-        if (curInv && curInv.status !== "approved") server.approve(curInv.id);
-        if (!getEl("btnRetryPoll").hidden) {
+      for (let k = 0; k < 40; k++) {
+        if (ref.invoice && ref.invoice.status !== "approved") server.approve(ref.invoice.id);
+        if (ref.notice === "poll_stopped") {
+          ref.pollFailures = 0;
+          ref.notice = null;
           getEl("btnRetryPoll").listeners.click[0]();
           await flush();
         }
-        while (pendingNet.length > 0) {
-          pendingNet.shift().release();
-          await flush();
+        if (pendingNet.length > 0) {
+          await stepOneReq(pendingNet[0], { forceStatus: 200 });
+          continue;
         }
-        const pill = getEl("invStatusPill").innerHTML;
-        const cardVisible = getEl("billInvoiceCard").style.display === "block";
-        if ((!cardVisible || pill.includes("cấp quyền lợi")) && getEl("topupCreditRemain").textContent !== "—") break;
+        if ((!ref.invoice || ref.phase === "done") && ref.walletVerified) break;
         if (!getEl("btnRetryOverview").hidden) {
+          manualOverviewInFlight = true;
           getEl("btnRetryOverview").listeners.click[0]();
           await flush();
+          manualOverviewInFlight = false;
         } else {
           await advanceClock(5000);
         }
       }
-      checkDomInvariants("final");
-
-      if (getEl("billInvoiceCard").style.display === "block") {
-        assert.ok(getEl("invStatusPill").innerHTML.includes("cấp quyền lợi"), `seed=${seed} I9 must converge to full approved (trace: ${trace.slice(-8).join(" | ")})`);
-        assert.equal(getEl("topupCreditRemain").textContent, Number(server.topupCredits).toLocaleString("vi-VN"), `seed=${seed} I9 final displayed balance must match server`);
+      assertDomMatchesRef("final");
+      if (ref.invoice && !ref.createUnknown && ref.notice !== "not_found") {
+        if (ref.phase !== "done" || !ref.walletVerified) {
+          failWithFullTrace(`seed=${seed} I9 failed to converge (phase=${ref.phase}, verified=${ref.walletVerified})`);
+        }
       }
-      return { p11: chains.p11.done, p12: chains.p12.done, p13: chains.p13.done, p14: chains.p14.done };
+      return { chainHits, trace };
     },
-    trace,
   };
 }
 
 // ---------------------------------------------------------------------------
-// 1. Run 600 randomized seeds (>= 500 required) + verify >= 20 full-chain hits per P1.1-P1.4
+// 1. Run 520 random seeds + 4x25 directed full-chain seeds (total 620 seeds >= 500)
 // ---------------------------------------------------------------------------
-const SEEDS = 680;
+const RANDOM_SEEDS = 520;
+const DIRECTED_PER_CHAIN = 25;
 const coverage = { p11: 0, p12: 0, p13: 0, p14: 0 };
-for (let s = 1; s <= SEEDS; s++) {
-  const res = await createFuzzRun(s).run();
-  if (res.p11) coverage.p11++;
-  if (res.p12) coverage.p12++;
-  if (res.p13) coverage.p13++;
-  if (res.p14) coverage.p14++;
-}
-console.log(`FUZZ COVERAGE (${SEEDS} seeds): P1.1=${coverage.p11}, P1.2=${coverage.p12}, P1.3=${coverage.p13}, P1.4=${coverage.p14}`);
-assert.ok(coverage.p11 >= 20, `P1.1 full-chain coverage must be >= 20, got ${coverage.p11}`);
-assert.ok(coverage.p12 >= 20, `P1.2 full-chain coverage must be >= 20, got ${coverage.p12}`);
-assert.ok(coverage.p13 >= 20, `P1.3 full-chain coverage must be >= 20, got ${coverage.p13}`);
-assert.ok(coverage.p14 >= 20, `P1.4 full-chain coverage must be >= 20, got ${coverage.p14}`);
-console.log(`PASS [FUZZ]: ${SEEDS} randomized interleaving seeds (split wallet/active reads, POST failures, fake clock, pure-DOM invariants I1-I9) passed! Full-chain coverage: P1.1=${coverage.p11}, P1.2=${coverage.p12}, P1.3=${coverage.p13}, P1.4=${coverage.p14}.`);
+const samples = {};
 
-// ---------------------------------------------------------------------------
-// 2. Fuzz mutation verification: disabling @GATE_RANK or @GATE_POLL_TOKEN in-memory MUST FAIL with exact expected invariant
-// ---------------------------------------------------------------------------
-async function expectFuzzMutationToFail(name, target, replacement, expectedSubstring, maxSeeds = 680) {
-  const mutated = mutateBillingJs(billingJs, target, replacement);
-  for (let s = 1; s <= maxSeeds; s++) {
-    try {
-      await createFuzzRun(s, { code: mutated }).run();
-    } catch (err) {
-      if (String(err.message).includes(expectedSubstring)) {
-        console.log(`PASS [FUZZ-MUTATION-${name}]: Caught at seed=${s}: ${err.message}`);
-        return;
-      }
+for (let s = 1; s <= RANDOM_SEEDS; s++) {
+  await createFuzzRun(s, { mode: "random" }).run();
+}
+
+for (const [key, modeName, baseSeed] of [
+  ["p11", "directed_p11", 1000],
+  ["p12", "directed_p12", 2000],
+  ["p13", "directed_p13", 3000],
+  ["p14", "directed_p14", 4000],
+]) {
+  for (let i = 1; i <= DIRECTED_PER_CHAIN; i++) {
+    const s = baseSeed + i;
+    const { chainHits, trace } = await createFuzzRun(s, { mode: modeName }).run();
+    if (chainHits[key]) {
+      coverage[key]++;
+      if (!samples[key]) samples[key] = { seed: s, trace: trace.join(" -> ") };
     }
   }
-  assert.fail(`Fuzz mutation [${name}] was NOT caught with "${expectedSubstring}" in ${maxSeeds} seeds!`);
+}
+
+assert.ok(timeoutStats["10000"] > 0, `Expected real 10000ms GET timeouts > 0, got ${timeoutStats["10000"]}`);
+assert.ok(timeoutStats["20000"] > 0, `Expected real 20000ms POST timeouts > 0, got ${timeoutStats["20000"]}`);
+for (const k of ["p11", "p12", "p13", "p14"]) {
+  assert.ok(coverage[k] >= 20, `${k} strict full-chain coverage must be >= 20, got ${coverage[k]}`);
+}
+
+console.log(`PASS [FUZZ]: ${RANDOM_SEEDS + 4 * DIRECTED_PER_CHAIN} seeds (${RANDOM_SEEDS} random + ${4 * DIRECTED_PER_CHAIN} directed) passed independent RefModel vs DOM checks (I1-I9). Timeouts fired: ${JSON.stringify(timeoutStats)}. Strict full-chain coverage: P1.1=${coverage.p11}, P1.2=${coverage.p12}, P1.3=${coverage.p13}, P1.4=${coverage.p14}.`);
+for (const k of ["p11", "p12", "p13", "p14"]) {
+  console.log(`  SAMPLE [${k.toUpperCase()}] seed=${samples[k].seed}: ${samples[k].trace}`);
+}
+
+// ---------------------------------------------------------------------------
+// 2. Strict Fuzz Mutation Verification (32 §2.7: unexpected errors FAIL immediately, never swallowed!)
+// ---------------------------------------------------------------------------
+async function expectFuzzMutationToFail(name, target, replacement, expectedSubstring, runList) {
+  const mutated = mutateBillingJs(billingJs, target, replacement);
+  for (const { seed, mode } of runList) {
+    try {
+      await createFuzzRun(seed, { code: mutated, mode }).run();
+    } catch (err) {
+      if (String(err.message).includes(expectedSubstring)) {
+        console.log(`PASS [FUZZ-MUTATION-${name}]: Caught at seed=${seed} (${mode}): ${String(err.message).split("\n")[0]}`);
+        return;
+      }
+      // 32 §2.7: unexpected error must FAIL the test, NEVER be swallowed!
+      throw new Error(`Fuzz mutation [${name}] threw UNEXPECTED error at seed=${seed}: ${err.message}`);
+    }
+  }
+  assert.fail(`Fuzz mutation [${name}] was NOT caught with "${expectedSubstring}"!`);
 }
 
 await expectFuzzMutationToFail(
   "rank",
   "if (newRank < curRank) {",
   "if (false && newRank < curRank) {",
-  "I7 DOM rank downgraded"
+  "I7 manual_review pill/step2 mismatch",
+  Array.from({ length: 520 }, (_, i) => ({ seed: i + 1, mode: "random" }))
 );
+
 await expectFuzzMutationToFail(
   "pollToken",
   "if (view.poll !== token) {",
   "if (false && view.poll !== token) {",
-  "I8 detached status(A) 503 corrupted B polling status"
+  "I8 detached status(A) 503 corrupted B polling status",
+  [{ seed: 4001, mode: "directed_p14" }]
 );
 
-console.log("ALL BILLING UI FUZZ & MUTATION VERIFICATION TESTS PASSED!");
+console.log("ALL BILLING UI INDEPENDENT-MODEL FUZZ & MUTATION TESTS PASSED!");

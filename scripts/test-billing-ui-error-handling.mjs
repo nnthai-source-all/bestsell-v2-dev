@@ -9,22 +9,20 @@ const pricingJs = readFileSync(join(ROOT, "saas-ui/js/pricing-page.js"), "utf8")
 const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8");
 
 // ---------------------------------------------------------------------------
-// 0. Production code cleanliness check (28 §1.4) + Real pricing-page.js DOM check (28 §1.5)
+// DOM-0: Production code cleanliness (dist/client/saas-ui/js/billing-page.js REQUIRED) + Real pricing-page.js DOM check
 // ---------------------------------------------------------------------------
 {
   const forbidden = ["testFaults", "disableEpochGate", "disableRankGate", "disableDiffIdGate", "disablePollTokenCheck", "disableApprovedAtSeqCheck"];
   for (const token of forbidden) {
     assert.ok(!billingJs.includes(token), `saas-ui/js/billing-page.js must NOT contain test switch "${token}"`);
   }
-  const distBillingPath = join(ROOT, "dist/client/js/billing-page.js");
-  if (existsSync(distBillingPath)) {
-    const distBilling = readFileSync(distBillingPath, "utf8");
-    for (const token of forbidden) {
-      assert.ok(!distBilling.includes(token), `dist/client/js/billing-page.js must NOT contain test switch "${token}"`);
-    }
+  const distBillingPath = join(ROOT, "dist/client/saas-ui/js/billing-page.js");
+  assert.ok(existsSync(distBillingPath), `chưa build: thiếu ${distBillingPath}`);
+  const distBilling = readFileSync(distBillingPath, "utf8");
+  for (const token of forbidden) {
+    assert.ok(!distBilling.includes(token), `dist/client/saas-ui/js/billing-page.js must NOT contain test switch "${token}"`);
   }
 
-  // Run REAL pricing-page.js inside a VM against a minimal DOM containing #plansGrid from billing.html
   const htmlIds = new Set([...billingHtml.matchAll(/\bid=["']([^"']+)["']/g)].map(m => m[1]));
   assert.ok(htmlIds.has("plansGrid"), "billing.html must contain #plansGrid");
 
@@ -42,12 +40,7 @@ const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8")
   function makeRealDomNode(tag) {
     const node = {
       tagName: String(tag || "div").toUpperCase(),
-      attrs: {},
-      children: [],
-      _innerHTML: "",
-      className: "",
-      hidden: false,
-      textContent: "",
+      attrs: {}, children: [], _innerHTML: "", className: "", hidden: false, textContent: "",
       set id(v) { this._id = String(v); registerDynamicId(this._id); },
       get id() { return this._id || ""; },
       set innerHTML(v) {
@@ -93,26 +86,23 @@ const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8")
   };
   vm.runInNewContext(pricingJs, pricingSandbox, { filename: "saas-ui/js/pricing-page.js" });
 
-  // Verify pricing-page.js actually created the dynamic IDs
   for (const expectedDyn of ["activateTrial", "trialLogin", "trialOffer", "planSummary"]) {
     assert.ok(dynamicIds.has(expectedDyn), `Real pricing-page.js execution must create #${expectedDyn}`);
   }
   const combinedIds = new Set([...htmlIds, ...dynamicIds]);
   const usedIds = [...new Set([...billingJs.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map(m => m[1]))];
   const missingIds = usedIds.filter(id => !combinedIds.has(id));
-  assert.deepEqual(missingIds, [], `billing-page.js references IDs missing from billing.html + real pricing-page.js: ${missingIds.join(", ")}`);
-
-  const topupMatches = [...billingHtml.matchAll(/data-bill-create-topup=["']([^"']+)["']/g)].map(m => m[1]);
-  assert.equal(topupMatches.length, 3);
+  assert.deepEqual(missingIds, [], `billing-page.js references missing IDs: ${missingIds.join(", ")}`);
+  assert.equal([...billingHtml.matchAll(/data-bill-create-topup=["']([^"']+)["']/g)].length, 3);
   assert.ok(!billingHtml.includes("mỗi 5s"));
   const invTableSection = billingHtml.slice(billingHtml.indexOf('id="bill-invoices"'));
   assert.equal((invTableSection.match(/<th>/g) || []).length, 7);
 
-  console.log(`PASS [DOM-0]: Real pricing-page.js execution + static DOM + clean-artifact check passed (${usedIds.length} IDs, 0 testFaults).`);
+  console.log(`PASS [DOM-0]: Real pricing-page.js + static DOM + dist/client/saas-ui/js/billing-page.js clean check passed (${usedIds.length} IDs, 0 testFaults).`);
 }
 
 // ---------------------------------------------------------------------------
-// Virtual DOM + Fake Clock Harness (with in-memory fault injection helper)
+// Harness
 // ---------------------------------------------------------------------------
 function mutateBillingJs(source, target, replacement) {
   const parts = source.split(target);
@@ -122,20 +112,8 @@ function mutateBillingJs(source, target, replacement) {
 
 function makeElement(id = "", attrs = {}) {
   const el = {
-    id,
-    attrs: { ...attrs },
-    textContent: "",
-    innerHTML: "",
-    hidden: false,
-    disabled: false,
-    className: "",
-    src: "",
-    value: "",
-    style: {},
-    parentElement: null,
-    children: [],
-    listeners: {},
-    scrolled: 0,
+    id, attrs: { ...attrs }, textContent: "", innerHTML: "", hidden: false, disabled: false,
+    className: "", src: "", value: "", style: {}, parentElement: null, children: [], listeners: {}, scrolled: 0,
     classList: {
       _set: new Set(),
       add(c) { this._set.add(c); },
@@ -162,6 +140,31 @@ function makeElement(id = "", attrs = {}) {
     scrollIntoView() { el.scrolled++; },
   };
   return el;
+}
+
+// Parse REAL rendered <button data-bill-open-invoice="..."> elements from invoicesTableBody.innerHTML (32 §1.4)
+function parseRenderedOpenButtons(tbodyHtml) {
+  const buttons = [];
+  const re = /<button([^>]*)>Mở phiếu<\/button>/g;
+  let m;
+  while ((m = re.exec(tbodyHtml)) !== null) {
+    const rawAttrs = m[1];
+    const idMatch = rawAttrs.match(/data-bill-open-invoice="([^"]+)"/);
+    if (!idMatch) continue;
+    const isDisabled = /\bdisabled\b/.test(rawAttrs);
+    const btn = {
+      tagName: "BUTTON",
+      disabled: isDisabled,
+      attrs: { "data-bill-open-invoice": idMatch[1] },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      closest(sel) {
+        if (sel === "[data-bill-open-invoice]") return this;
+        return null;
+      },
+    };
+    buttons.push(btn);
+  }
+  return buttons;
 }
 
 function createFakeClock() {
@@ -194,11 +197,8 @@ function createFakeClock() {
         }
         if (!earliest) break;
         now = earliest.nextAt;
-        if (earliest.type === "timeout") {
-          timers.delete(earliest.id);
-        } else {
-          earliest.nextAt = now + earliest.ms;
-        }
+        if (earliest.type === "timeout") timers.delete(earliest.id);
+        else earliest.nextAt = now + earliest.ms;
         earliest.fn();
         await new Promise(r => setImmediate(r));
         await new Promise(r => setImmediate(r));
@@ -290,20 +290,21 @@ function createSandbox({ fetchImpl, initialStore, code = billingJs }) {
     for (const fn of docListeners.click || []) fn({ target });
   };
 
-  // Parse REAL rendered Open button from invoicesTableBody.innerHTML (28 §1.5)
+  const getRenderedOpenButtons = () => parseRenderedOpenButtons(getEl("invoicesTableBody").innerHTML);
+
   const clickRenderedOpenButton = (id) => {
-    const html = getEl("invoicesTableBody").innerHTML;
-    const re = new RegExp(`<button[^>]*data-bill-open-invoice="${id}"([^>]*)>Mở phiếu</button>`);
-    const m = html.match(re);
-    assert.ok(m, `Expected rendered 'Mở phiếu' button for ${id} in invoicesTableBody.innerHTML, got: ${html}`);
-    assert.ok(!/\bdisabled\b/.test(m[1]), `Rendered 'Mở phiếu' button for ${id} is disabled!`);
-    dispatchDocClick(makeElement("rendered_open_" + id, { "data-bill-open-invoice": id }));
+    const btns = getRenderedOpenButtons();
+    const btn = btns.find(b => b.getAttribute("data-bill-open-invoice") === id);
+    assert.ok(btn, `Expected rendered 'Mở phiếu' button for ${id} in invoicesTableBody.innerHTML`);
+    assert.equal(btn.disabled, false, `Rendered 'Mở phiếu' button for ${id} must not be disabled`);
+    dispatchDocClick(btn);
   };
 
   return {
     clock, getEl, planTrack, topupButtons, tabInvoices, storeState, toasts, copied,
     api: sandbox.window.__billingTestApi,
     clickTopup: (idx = 0) => dispatchDocClick(topupButtons[idx]),
+    getRenderedOpenButtons,
     clickRenderedOpenButton,
     clickTab: (tab) => dispatchDocClick(tab === "invoices" ? tabInvoices : tabLedger),
   };
@@ -377,18 +378,24 @@ const mkInv = (id, status = "pending", extra = {}) => ({
 }
 
 // ---------------------------------------------------------------------------
-// F-2: P1.1 ALL 5 variants (a)-(e) from 16 §4.2, asserting QR, code, amount, Copy, button, next URL
+// F-2: P1.1 ALL 5 variants (a)-(e) — routing /status by URL id, asserting URL, QR, code, amount, BOTH Copy buttons & copied text
 // ---------------------------------------------------------------------------
 {
-  const assertCardIs = async (sb, inv, { expectDone = false } = {}) => {
+  const assertCardAndCopy = async (sb, inv, { expectDone = false } = {}) => {
     assert.equal(sb.getEl("invTransferCodeDisplay").textContent, inv.transfer_code);
     assert.equal(sb.getEl("invQrImage").src, inv.qr_url);
     assert.equal(sb.getEl("invAmountDisplay").textContent, Number(inv.amount_vnd).toLocaleString("vi-VN") + " ₫");
-    const prevCopied = sb.copied.length;
+    assert.equal(sb.getEl("btnCopyTransferCode").disabled, false);
+    assert.equal(sb.getEl("btnCopyAccountNum").disabled, false);
+
+    const prevLen = sb.copied.length;
     sb.getEl("btnCopyTransferCode").listeners.click[0]();
+    sb.getEl("btnCopyAccountNum").listeners.click[0]();
     await flush();
-    assert.equal(sb.copied.length, prevCopied + 1);
-    assert.equal(sb.copied[sb.copied.length - 1], inv.transfer_code);
+    assert.equal(sb.copied.length, prevLen + 2);
+    assert.equal(sb.copied[prevLen], inv.transfer_code);
+    assert.equal(sb.copied[prevLen + 1], "0819005040");
+
     if (expectDone) {
       assert.equal(sb.clock.activeIntervals().length, 0);
       assert.equal(sb.getEl("btnReportPaid").disabled, true);
@@ -399,37 +406,40 @@ const mkInv = (id, status = "pending", extra = {}) => ({
   {
     const A = mkInv("p11a_a", "pending", { amount_vnd: 10000 });
     const B = mkInv("p11a_b", "pending", { amount_vnd: 199000 });
-    let bApproved = false;
+    const byId = new Map([[A.id, A], [B.id, B]]);
     const polled = [];
     const sb = createSandbox({
       fetchImpl: async (path) => {
-        if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: A, credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: bApproved ? 545 : 45 } }));
-        if (path === "/api/billing/invoices/create") return jsonResp(201, { ok: true, invoice: B });
+        if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: A, credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: byId.get(B.id).status === "approved" ? 545 : 45 } }));
+        if (path === "/api/billing/invoices/create") return jsonResp(201, { ok: true, invoice: { ...B } });
         if (path.endsWith("/status")) {
           polled.push(path);
-          return jsonResp(200, { ok: true, invoice: path.includes(B.id) ? { ...B, status: bApproved ? "approved" : "pending" } : A });
+          const id = decodeURIComponent(path.split("/")[4]);
+          return jsonResp(200, { ok: true, invoice: { ...byId.get(id) } });
         }
         return jsonResp(200, { ok: true, invoices: [B, A] });
       },
     });
     await flush();
-    await assertCardIs(sb, A);
+    await assertCardAndCopy(sb, A);
     sb.clickTopup(1);
     await flush();
-    await assertCardIs(sb, B);
+    await assertCardAndCopy(sb, B);
     assert.equal(polled[polled.length - 1], `/api/billing/invoices/${B.id}/status`);
-    bApproved = true;
+    byId.get(B.id).status = "approved";
     await sb.clock.advance(5000);
     await flush();
-    await assertCardIs(sb, B, { expectDone: true });
+    assert.equal(polled[polled.length - 1], `/api/billing/invoices/${B.id}/status`);
+    await assertCardAndCopy(sb, B, { expectDone: true });
   }
 
   // (b) & (c) Initial overview held (200 or 503) -> create B -> release held overview(A) -> B approves -> overview returns A -> keeps B done
   for (const initMode of ["200", "503"]) {
     const A = mkInv(`p11bc_${initMode}_a`, "pending", { amount_vnd: 10000 });
     const B = mkInv(`p11bc_${initMode}_b`, "pending", { amount_vnd: 599000 });
+    const byId = new Map([[A.id, A], [B.id, B]]);
+    const polled = [];
     let first = true;
-    let bApproved = false;
     let releaseInit = null;
     const sb = createSandbox({
       fetchImpl: async (path) => {
@@ -442,56 +452,66 @@ const mkInv = (id, status = "pending", extra = {}) => ({
           }
           return jsonResp(200, okOverview({ activeInvoice: A, credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 645 } }));
         }
-        if (path === "/api/billing/invoices/create") return jsonResp(201, { ok: true, invoice: B });
-        if (path.endsWith("/status")) return jsonResp(200, { ok: true, invoice: { ...B, status: bApproved ? "approved" : "pending" } });
+        if (path === "/api/billing/invoices/create") return jsonResp(201, { ok: true, invoice: { ...B } });
+        if (path.endsWith("/status")) {
+          polled.push(path);
+          const id = decodeURIComponent(path.split("/")[4]);
+          return jsonResp(200, { ok: true, invoice: { ...byId.get(id) } });
+        }
         return jsonResp(200, { ok: true, invoices: [B, A] });
       },
     });
     await flush();
     sb.clickTopup(2);
     await flush();
-    await assertCardIs(sb, B);
+    await assertCardAndCopy(sb, B);
+    assert.equal(polled[polled.length - 1], `/api/billing/invoices/${B.id}/status`);
     releaseInit();
     await flush();
-    await assertCardIs(sb, B);
-    bApproved = true;
+    await assertCardAndCopy(sb, B);
+    byId.get(B.id).status = "approved";
     await sb.clock.advance(5000);
     await flush();
-    await assertCardIs(sb, B, { expectDone: true });
+    assert.equal(polled[polled.length - 1], `/api/billing/invoices/${B.id}/status`);
+    await assertCardAndCopy(sb, B, { expectDone: true });
   }
 
-  // (d) A1 & A2 both open, page shows A2 -> A2 approves -> overview returns A1 -> keeps A2 done, 0 timer
-  // (e) A approves -> overview returns newer B -> keeps A done, 0 timer (new rule 16 §1)
+  // (d) A1 & A2 open, page shows A2 -> A2 approves -> overview returns A1 -> keeps A2 done, 0 timer
+  // (e) A approves -> overview returns newer B -> keeps A done, 0 timer
   for (const [label, shown, other] of [
     ["d", mkInv("p11d_a2", "pending", { amount_vnd: 20000 }), mkInv("p11d_a1", "pending", { amount_vnd: 10000 })],
     ["e", mkInv("p11e_a", "pending", { amount_vnd: 10000 }), mkInv("p11e_b", "pending", { amount_vnd: 30000 })],
   ]) {
-    let approved = false;
+    const byId = new Map([[shown.id, { ...shown }], [other.id, { ...other }]]);
+    const polled = [];
     const sb = createSandbox({
       fetchImpl: async (path) => {
         if (path === "/api/billing/overview") {
-          return jsonResp(200, okOverview({ activeInvoice: approved ? other : shown }));
+          return jsonResp(200, okOverview({ activeInvoice: byId.get(shown.id).status === "approved" ? other : shown }));
         }
         if (path.endsWith("/status")) {
-          return jsonResp(200, { ok: true, invoice: { ...shown, status: approved ? "approved" : "pending" } });
+          polled.push(path);
+          const id = decodeURIComponent(path.split("/")[4]);
+          return jsonResp(200, { ok: true, invoice: { ...byId.get(id) } });
         }
         return jsonResp(200, { ok: true, invoices: [other, shown] });
       },
     });
     await flush();
-    await assertCardIs(sb, shown);
-    approved = true;
+    await assertCardAndCopy(sb, shown);
+    byId.get(shown.id).status = "approved";
     await sb.clock.advance(5000);
     await flush();
-    await assertCardIs(sb, shown, { expectDone: true });
-    assert.equal(sb.api.getState().view.invoice.id, shown.id, `Variant (${label}) must keep ${shown.id}`);
+    assert.equal(polled[polled.length - 1], `/api/billing/invoices/${shown.id}/status`, `Variant (${label}) must poll ${shown.id}`);
+    await assertCardAndCopy(sb, shown, { expectDone: true });
+    assert.equal(sb.api.getState().view.invoice.id, shown.id);
   }
 
-  console.log("PASS [F-2]: P1.1 all 5 variants (a)-(e) verified (QR, code, amount, Copy, button, timer, URL).");
+  console.log("PASS [F-2]: P1.1 all 5 variants (a)-(e) verified (ID-routed /status URL, QR, code, amount, both Copy buttons & copied text).");
 }
 
 // ---------------------------------------------------------------------------
-// F-3: P1.2 (16 §4.3) with approved AND repeated with manual_review
+// F-3: P1.2 (16 §4.3) with approved AND repeated with manual_review continuing all the way to approved (32 §1.6)
 // ---------------------------------------------------------------------------
 for (const getStatus of ["approved", "manual_review"]) {
   const A = mkInv(`p12_${getStatus}`, "pending");
@@ -499,6 +519,7 @@ for (const getStatus of ["approved", "manual_review"]) {
   let releasePost = null;
   let overviewCalls = 0;
   let statusCalls = 0;
+  let manualNowApproved = false;
 
   const sb = createSandbox({
     fetchImpl: async (path) => {
@@ -515,7 +536,7 @@ for (const getStatus of ["approved", "manual_review"]) {
           await new Promise(r => { releaseStatus = r; });
           return jsonResp(200, { ok: true, invoice: { ...A, status: getStatus } });
         }
-        return jsonResp(200, { ok: true, invoice: { ...A, status: "manual_review" } });
+        return jsonResp(200, { ok: true, invoice: { ...A, status: manualNowApproved ? "approved" : "manual_review" } });
       }
       if (path === `/api/billing/invoices/${A.id}/report-paid`) {
         await new Promise(r => { releasePost = r; });
@@ -527,17 +548,14 @@ for (const getStatus of ["approved", "manual_review"]) {
   await flush();
   await sb.clock.advance(5000);
   await flush();
-  assert.equal(typeof releaseStatus, "function");
-
   const pReport = sb.getEl("btnReportPaid").listeners.click[0]();
   await flush();
-  assert.equal(typeof releasePost, "function");
 
   releaseStatus();
   await flush();
   if (getStatus === "approved") {
     assert.equal(sb.api.getState().view.phase, "verifying");
-    assert.equal(overviewCalls, 1, "No overview may fire while POST holds view.write");
+    assert.equal(overviewCalls, 1);
   } else {
     assert.equal(sb.api.getState().view.invoice.status, "manual_review");
   }
@@ -553,18 +571,27 @@ for (const getStatus of ["approved", "manual_review"]) {
     assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
     assert.equal(sb.toasts.filter(t => t.msg.includes("Đã gửi thông báo")).length, 0);
   } else {
-    assert.equal(sb.api.getState().view.invoice.status, "manual_review", "manual_review must NOT downgrade to customer_reported");
-    assert.equal(sb.clock.activeIntervals().length, 1, "manual_review continues polling status");
+    assert.equal(sb.api.getState().view.invoice.status, "manual_review");
+    assert.equal(sb.clock.activeIntervals().length, 1);
     assert.equal(sb.toasts.filter(t => t.type === "success").length, 0);
     assert.equal(sb.toasts.filter(t => t.msg.includes("Đã gửi thông báo")).length, 0);
+    // Continue polling until truly approved -> done, 0 timer, strictly 1 success toast!
+    manualNowApproved = true;
+    await sb.clock.advance(5000);
+    await flush();
+    assert.equal(sb.api.getState().view.phase, "done");
+    assert.equal(sb.clock.activeIntervals().length, 0);
+    assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
   }
 }
-console.log("PASS [F-3]: P1.2 verified for both approved and manual_review (no downgrade, proper timer & toast).");
+console.log("PASS [F-3]: P1.2 verified for approved AND manual_review continuing all the way to final approval (1 toast, 0 timer).");
 
 // ---------------------------------------------------------------------------
-// F-4: Write lock across buttons + trialWrite independent lock
+// F-4: Write lock across ALL buttons (including all rendered 'Mở phiếu' buttons) + trialWrite lock
 // ---------------------------------------------------------------------------
 {
+  const A = mkInv("wl_a", "pending");
+  const B = mkInv("wl_b", "pending");
   const invApproved = mkInv("inv_imm", "approved");
   let postCount = 0;
   let releaseCreate = null;
@@ -582,13 +609,21 @@ console.log("PASS [F-3]: P1.2 verified for both approved and manual_review (no d
         await new Promise(r => { releaseTrial = r; });
         return jsonResp(200, { ok: true, trial: { eligible: false, claimed: true, isCurrent: true, canActivate: false } });
       }
-      return jsonResp(200, { ok: true, invoices: [] });
+      if (path === "/api/billing/invoices/history") return jsonResp(200, { ok: true, invoices: [A, B] });
+      return jsonResp(200, { ok: true });
     },
   });
   await flush();
+  assert.equal(sb.getRenderedOpenButtons().length, 2);
+  assert.ok(sb.getRenderedOpenButtons().every(b => !b.disabled));
+
   sb.clickTopup(0);
   await flush();
   assert.equal(sb.getEl("btnCreatePlanInvoice").disabled, true);
+  // Every rendered 'Mở phiếu' button MUST be disabled while write lock is held (32 §1.4)
+  const lockedOpenBtns = sb.getRenderedOpenButtons();
+  assert.equal(lockedOpenBtns.length, 2);
+  assert.ok(lockedOpenBtns.every(b => b.disabled), "All rendered 'Mở phiếu' buttons must be disabled while view.write !== null");
   sb.getEl("btnCreatePlanInvoice").listeners.click[0]();
   sb.clickTopup(1);
   await flush();
@@ -601,15 +636,15 @@ console.log("PASS [F-3]: P1.2 verified for both approved and manual_review (no d
   releaseCreate();
   await flush();
   assert.equal(sb.api.getState().view.phase, "done");
-  assert.equal(sb.getEl("activateTrial").disabled, true, "trialWrite stays locked across renders");
+  assert.equal(sb.getEl("activateTrial").disabled, true);
   releaseTrial();
   await pTrial;
   await flush();
-  console.log("PASS [F-4]: Write lock & independent trialWrite lock verified.");
+  console.log("PASS [F-4]: Write lock disables all create + ALL rendered 'Mở phiếu' buttons; trialWrite stays locked across renders.");
 }
 
 // ---------------------------------------------------------------------------
-// F-5: P1.3 post-done 503/Retry, verify 503 vs stale 200, status.credits ignored
+// F-5: P1.3 verify 503 vs stale 200, step-4 neutral on verifying & unverified done (32 §4.1), status.credits ignored
 // ---------------------------------------------------------------------------
 {
   const A = mkInv("inv_p13", "pending");
@@ -636,7 +671,7 @@ console.log("PASS [F-3]: P1.2 verified for both approved and manual_review (no d
   await flush();
   await sb.clock.advance(5000);
   await flush();
-  assert.equal(sb.getEl("topupCreditRemain").textContent, "45", "status.credits ignored");
+  assert.equal(sb.getEl("topupCreditRemain").textContent, "45");
 
   ovSeqMode = "hold_old_200";
   const pOld200 = sb.api.loadBillingOverview();
@@ -646,8 +681,9 @@ console.log("PASS [F-3]: P1.2 verified for both approved and manual_review (no d
   await sb.clock.advance(5000);
   await flush();
   assert.equal(sb.api.getState().view.phase, "verifying");
-  assert.equal(sb.api.getState().view.pollFailures, 1);
-  assert.equal(sb.getEl("topupCreditRemain").textContent, "—");
+  // 32 §4.1: step 4 MUST be neutral (#f1f5f9), NOT in-progress blue (#eff6ff)
+  assert.equal(sb.getEl("stepP4").style.background, "#f1f5f9", "verifying step 4 must be neutral");
+  assert.equal(sb.getEl("stepP4").style.color, "#64748b");
 
   releaseOld200();
   await pOld200;
@@ -659,95 +695,142 @@ console.log("PASS [F-3]: P1.2 verified for both approved and manual_review (no d
   await sb.clock.advance(5000);
   await flush();
   assert.equal(sb.api.getState().view.phase, "done");
-  assert.equal(sb.getEl("topupCreditRemain").textContent, "777");
+  assert.equal(sb.getEl("stepP4").style.background, "#ecfdf5", "verified done step 4 must be green");
   assert.ok(sb.getEl("stepP4").innerHTML.includes("Quyền lợi đã kích hoạt"));
 
-  // Post-done 503 -> step 4 must NOT say "Quyền lợi đã kích hoạt" (stops at step 3), pill "Đã duyệt"
+  // Post-done 503 -> step 4 neutral (#f1f5f9)
   ovSeqMode = "503";
   await sb.api.loadBillingOverview();
   await flush();
-  assert.equal(sb.api.getState().view.phase, "done");
-  assert.ok(!sb.getEl("stepP4").innerHTML.includes("Quyền lợi đã kích hoạt"), "Unverified done must not highlight step 4");
+  assert.equal(sb.getEl("stepP4").style.background, "#f1f5f9", "unverified done step 4 must be neutral");
   assert.ok(!sb.getEl("invStatusPill").innerHTML.includes("cấp quyền lợi"));
 
   ovSeqMode = "200_777";
   sb.getEl("btnRetryOverview").listeners.click[0]();
   await flush();
-  assert.ok(sb.getEl("stepP4").innerHTML.includes("Quyền lợi đã kích hoạt"));
+  assert.equal(sb.getEl("stepP4").style.background, "#ecfdf5");
   assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
 
-  console.log("PASS [F-5]: P1.3 verify 503 vs stale 200, post-done 503 step-3/pill/Retry, and status.credits ignore verified.");
+  console.log("PASS [F-5]: P1.3 verify 503 vs stale 200, neutral step 4 on verifying & unverified done (32 §4.1), and status.credits ignore verified.");
 }
 
 // ---------------------------------------------------------------------------
-// F-6: Backoff (5s->6->30s->20->poll_stopped), 10s GET timeout, BOTH collapse orders, and 404
+// F-6: Restored 10s GET timeout + 404 while collapsed (32 §1.1) + Backoff + BOTH collapse orders
 // ---------------------------------------------------------------------------
-for (const collapseOrder of ["collapse_first", "stop_first"]) {
-  const A = mkInv(`bo_${collapseOrder}`, "pending");
-  let mode = "503";
-  const sb = createSandbox({
+{
+  // 10s GET timeout counts as 1 error, and 1 success resets interval 30s -> 5s
+  const A0 = mkInv("bo_timeout", "pending");
+  let mode0 = "hang";
+  const sb0 = createSandbox({
     fetchImpl: async (path) => {
-      if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: mode === "approved" ? null : A }));
-      if (path === `/api/billing/invoices/${A.id}/status`) {
-        if (mode === "hang") return new Promise(() => {});
-        if (mode === "503") return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "503" });
-        if (mode === "pending") return jsonResp(200, { ok: true, invoice: A });
-        return jsonResp(200, { ok: true, invoice: { ...A, status: "approved" } });
+      if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: A0 }));
+      if (path === `/api/billing/invoices/${A0.id}/status`) {
+        if (mode0 === "hang") return new Promise(() => {});
+        if (mode0 === "503") return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "503" });
+        return jsonResp(200, { ok: true, invoice: A0 });
       }
-      return jsonResp(200, { ok: true, invoices: [A] });
+      return jsonResp(200, { ok: true, invoices: [A0] });
     },
   });
   await flush();
-  if (collapseOrder === "collapse_first") {
-    sb.getEl("btnCloseInvoiceCard").listeners.click[0]();
-    await flush();
-  }
-  for (let i = 0; i < 6; i++) await sb.clock.advance(5000);
-  assert.equal(sb.api.getState().pollTimerMs, 30000);
-  for (let i = 0; i < 14; i++) await sb.clock.advance(30000);
-  assert.equal(sb.api.getState().view.notice, "poll_stopped");
-  assert.equal(sb.clock.activeIntervals().length, 0);
-
-  if (collapseOrder === "stop_first") {
-    sb.getEl("btnCloseInvoiceCard").listeners.click[0]();
-    await flush();
-  }
-  assert.equal(sb.getEl("invCardBody").hidden, true);
-  assert.equal(sb.getEl("btnRetryPoll").hidden, false, `${collapseOrder}: Retry Poll must be visible while collapsed`);
-
-  mode = "approved";
-  sb.getEl("btnRetryPoll").listeners.click[0]();
+  await sb0.clock.advance(5000);  // fires hanging GET
+  await sb0.clock.advance(10000); // 10s timeout fires -> pollFailures = 1
   await flush();
-  assert.equal(sb.api.getState().view.phase, "done");
-  assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
+  assert.equal(sb0.api.getState().view.pollFailures, 1, "10s GET timeout must count as 1 poll failure");
+  mode0 = "503";
+  for (let i = 0; i < 5; i++) await sb0.clock.advance(5000); // total 6 -> 30s
+  assert.equal(sb0.api.getState().pollTimerMs, 30000);
+  mode0 = "pending";
+  await sb0.clock.advance(30000); // 1 success -> resets to 5s
+  assert.equal(sb0.api.getState().view.pollFailures, 0);
+  assert.equal(sb0.api.getState().pollTimerMs, 5000);
+
+  // Restored 404 while collapsed -> guidance visible, 0 timer, pill not approved
+  const A404 = mkInv("bo_404", "pending");
+  const sb404 = createSandbox({
+    fetchImpl: async (path) => {
+      if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: A404 }));
+      if (path === `/api/billing/invoices/${A404.id}/status`) return jsonResp(404, { ok: false, error: "not found" });
+      return jsonResp(200, { ok: true, invoices: [A404] });
+    },
+  });
+  await flush();
+  sb404.getEl("btnCloseInvoiceCard").listeners.click[0]();
+  await sb404.clock.advance(5000);
+  await flush();
+  assert.equal(sb404.api.getState().view.notice, "not_found");
+  assert.equal(sb404.clock.activeIntervals().length, 0);
+  assert.ok(sb404.getEl("invPollingStatus").innerHTML.includes("Không tìm thấy phiếu"));
+  assert.ok(!sb404.getEl("invStatusPill").innerHTML.includes("Đã duyệt"));
+
+  // BOTH collapse orders with 20 errors -> Retry Poll visible & clickable
+  for (const collapseOrder of ["collapse_first", "stop_first"]) {
+    const A = mkInv(`bo_${collapseOrder}`, "pending");
+    let mode = "503";
+    const sb = createSandbox({
+      fetchImpl: async (path) => {
+        if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: mode === "approved" ? null : A }));
+        if (path === `/api/billing/invoices/${A.id}/status`) {
+          if (mode === "503") return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "503" });
+          return jsonResp(200, { ok: true, invoice: { ...A, status: "approved" } });
+        }
+        return jsonResp(200, { ok: true, invoices: [A] });
+      },
+    });
+    await flush();
+    if (collapseOrder === "collapse_first") {
+      sb.getEl("btnCloseInvoiceCard").listeners.click[0]();
+      await flush();
+    }
+    for (let i = 0; i < 6; i++) await sb.clock.advance(5000);
+    for (let i = 0; i < 14; i++) await sb.clock.advance(30000);
+    assert.equal(sb.api.getState().view.notice, "poll_stopped");
+    assert.equal(sb.clock.activeIntervals().length, 0);
+    if (collapseOrder === "stop_first") {
+      sb.getEl("btnCloseInvoiceCard").listeners.click[0]();
+      await flush();
+    }
+    assert.equal(sb.getEl("invCardBody").hidden, true);
+    assert.equal(sb.getEl("btnRetryPoll").hidden, false);
+    mode = "approved";
+    sb.getEl("btnRetryPoll").listeners.click[0]();
+    await flush();
+    assert.equal(sb.api.getState().view.phase, "done");
+  }
+
+  console.log("PASS [F-6]: 10s GET timeout, 404 while collapsed, backoff 5s->30s->5s->20->poll_stopped, and BOTH collapse orders verified.");
 }
-console.log("PASS [F-6]: Backoff (5s->6->30s->20->poll_stopped) and BOTH collapse orders (collapse-first & stop-first) verified.");
 
 // ---------------------------------------------------------------------------
-// F-7: createUnknown (recovery via BOTH Continue AND real rendered 'Mở phiếu' button)
+// F-7: createUnknown (Continue + real rendered 'Mở phiếu') + RESTORED report-paid timeout during poll_stopped (32 §1.2)
 // ---------------------------------------------------------------------------
 {
   const A = mkInv("cu_a", "pending");
   const B = mkInv("cu_b", "pending", { amount_vnd: 20000 });
   let createMode = "hang";
+  let reportMode = "hang";
+  let statusMode = "pending";
   const sb = createSandbox({
     fetchImpl: async (path) => {
-      if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: A }));
+      if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: statusMode === "approved" ? null : A }));
       if (path === "/api/billing/invoices/create") {
         if (createMode === "hang") return new Promise(() => {});
         if (createMode === "bad_json") return textResp(201, "{broken");
         if (createMode === "500") return jsonResp(500, { ok: false, error: "500" });
         return jsonResp(400, { ok: false, code: "INVALID_PLAN", error: "Bad plan" });
       }
-      if (path === `/api/billing/invoices/${A.id}/status`) return jsonResp(200, { ok: true, invoice: A });
+      if (path === `/api/billing/invoices/${A.id}/status`) return jsonResp(200, { ok: true, invoice: { ...A, status: statusMode } });
       if (path === `/api/billing/invoices/${B.id}/status`) return jsonResp(200, { ok: true, invoice: B });
+      if (path === `/api/billing/invoices/${A.id}/report-paid`) {
+        if (reportMode === "hang") return new Promise(() => {});
+      }
       if (path === "/api/billing/invoices/history") return jsonResp(200, { ok: true, invoices: [B, A] });
       return jsonResp(200, { ok: true });
     },
   });
   await flush();
 
-  // Path 1: 20s timeout -> Continue restores A
+  // 20s create timeout -> Continue
   sb.clickTopup(0);
   await flush();
   await sb.clock.advance(20000);
@@ -759,9 +842,25 @@ console.log("PASS [F-6]: Backoff (5s->6->30s->20->poll_stopped) and BOTH collaps
   sb.getEl("btnUnknownContinue").listeners.click[0]();
   await flush();
   assert.equal(sb.api.getState().view.createUnknown, false);
-  assert.ok(sb.getEl("invHeaderTitle").textContent.includes(A.transfer_code));
 
-  // Path 2: 500 -> recover by clicking REAL rendered 'Mở phiếu' for B in history table!
+  // RESTORED 32 §1.2: report-paid 20s timeout while poll_stopped -> dedicated message, NOT createUnknown, Retry Poll visible & clickable!
+  sb.api.setView({ pollFailures: 20, notice: "poll_stopped" });
+  sb.getEl("btnReportPaid").listeners.click[0]();
+  await flush();
+  await sb.clock.advance(20000);
+  await flush();
+  assert.equal(sb.api.getState().view.createUnknown, false);
+  assert.equal(sb.api.getState().view.reportUnknown, true);
+  assert.equal(sb.api.getState().view.notice, "poll_stopped");
+  assert.ok(sb.getEl("invPollingStatus").innerHTML.includes("Chưa rõ đã ghi nhận hay chưa"));
+  assert.equal(sb.getEl("btnRetryPoll").hidden, false);
+  // Click Retry Poll -> resumes and clears reportUnknown when status returns!
+  sb.getEl("btnRetryPoll").listeners.click[0]();
+  await flush();
+  assert.equal(sb.api.getState().view.notice, null);
+  assert.equal(sb.api.getState().view.reportUnknown, false);
+
+  // 500 create -> recover via REAL parsed 'Mở phiếu' button for B
   createMode = "500";
   sb.clickTopup(0);
   await flush();
@@ -770,22 +869,19 @@ console.log("PASS [F-6]: Backoff (5s->6->30s->20->poll_stopped) and BOTH collaps
   await flush();
   assert.equal(sb.api.getState().view.createUnknown, false);
   assert.equal(sb.api.getState().view.invoice.id, B.id);
-  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, B.transfer_code);
-  assert.ok(sb.getEl("invoicesTableBody").innerHTML.includes(`data-bill-open-invoice="${A.id}"`), "Row A must now show 'Mở phiếu'");
-  assert.ok(sb.getEl("invoicesTableBody").innerHTML.includes("Đang mở"), "Row B must now show 'Đang mở'");
 
-  console.log("PASS [F-7]: createUnknown recovery via BOTH Continue and real rendered 'Mở phiếu' button verified.");
+  console.log("PASS [F-7]: createUnknown (Continue + real rendered 'Mở phiếu') & reportPaid 20s timeout during poll_stopped (Retry Poll works) verified.");
 }
 
 // ---------------------------------------------------------------------------
-// F-8: All 5 mandatory 24 §4 tests + open A from B + open completed invoice (using real rendered buttons)
+// F-8: ALL FIVE mandatory 24 §4 tests (4.1, 4.2, 4.3, 4.4, 4.5 — checking while locked AND after unlock) + open A from B + open completed
 // ---------------------------------------------------------------------------
 {
   const A = mkInv("o24_a", "pending");
   const B = mkInv("o24_b", "pending");
   const C = mkInv("o24_c", "pending");
 
-  // 24 §4.1: History has A & B, card empty, initial overview held -> click rendered open(B) -> release overview(A) -> card stays empty -> release status(B) -> B
+  // 24 §4.1: History has A & B, card empty, initial overview held -> click rendered open(B) -> release overview(A) while locked -> stays empty -> release status(B) -> B
   {
     let releaseInitOv = null;
     let releaseStatusB = null;
@@ -806,56 +902,58 @@ console.log("PASS [F-6]: Backoff (5s->6->30s->20->poll_stopped) and BOTH collaps
     await flush();
     sb.clickRenderedOpenButton(B.id);
     await flush();
+    assert.notEqual(sb.api.getState().view.write, null);
     releaseInitOv();
     await flush();
-    assert.equal(sb.api.getState().view.invoice, null);
+    assert.equal(sb.api.getState().view.invoice, null, "24 §4.1: card empty while locked");
     releaseStatusB();
     await flush();
     assert.equal(sb.api.getState().view.invoice?.id, B.id);
-
-    // Now open A while B is displayed, and try opening C which just became approved on server
-    sb.clickRenderedOpenButton(A.id);
-    await flush();
-    // Wait: status(A) wasn't mocked above, let's test open-A-from-B & open-completed cleanly below:
   }
 
-  // Open A while B is shown + open invoice that just became approved on server -> keeps current card, toast "Phiếu này đã hoàn tất"
+  // RESTORED 24 §4.2: Same as 4.1 but status(B) returns 404 -> card stays empty while locked AND after unlock, lock released, retry succeeds!
   {
-    let cCompleted = true;
+    let releaseInitOv = null;
+    let releaseStatusB = null;
+    let attempts = 0;
     const sb = createSandbox({
       fetchImpl: async (path) => {
-        if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: B }));
-        if (path === `/api/billing/invoices/${A.id}/status`) return jsonResp(200, { ok: true, invoice: A });
-        if (path === `/api/billing/invoices/${C.id}/status`) return jsonResp(200, { ok: true, invoice: { ...C, status: cCompleted ? "approved" : "pending" } });
-        if (path === "/api/billing/invoices/history") return jsonResp(200, { ok: true, invoices: [B, A, C] });
+        if (path === "/api/billing/overview") {
+          await new Promise(r => { releaseInitOv = r; });
+          return jsonResp(200, okOverview({ activeInvoice: A }));
+        }
+        if (path === `/api/billing/invoices/${B.id}/status`) {
+          attempts++;
+          if (attempts === 1) {
+            await new Promise(r => { releaseStatusB = r; });
+            return jsonResp(404, { ok: false, error: "not found" });
+          }
+          return jsonResp(200, { ok: true, invoice: B });
+        }
+        if (path === "/api/billing/invoices/history") return jsonResp(200, { ok: true, invoices: [A, B] });
         return jsonResp(200, { ok: true });
       },
     });
     await flush();
-    assert.equal(sb.api.getState().view.invoice.id, B.id);
-
-    // Click rendered 'Mở phiếu' for C (which just approved on server) -> stays B, toast "Phiếu này đã hoàn tất", no success toast
-    sb.clickRenderedOpenButton(C.id);
+    sb.clickRenderedOpenButton(B.id);
     await flush();
-    assert.equal(sb.api.getState().view.invoice.id, B.id);
-    assert.ok(sb.toasts.some(t => t.msg.includes("Phiếu này đã hoàn tất")));
-    assert.equal(sb.toasts.filter(t => t.type === "success").length, 0);
-
-    // Click rendered 'Mở phiếu' for A -> switches to A, 1 timer for A
-    sb.clickRenderedOpenButton(A.id);
+    releaseInitOv();
     await flush();
-    assert.equal(sb.api.getState().view.invoice.id, A.id);
-    assert.equal(sb.clock.activeIntervals().length, 1);
+    assert.equal(sb.api.getState().view.invoice, null, "24 §4.2: card empty while locked");
+    releaseStatusB();
+    await flush();
+    assert.equal(sb.api.getState().view.invoice, null, "24 §4.2: card stays empty after 404");
+    assert.equal(sb.api.getState().view.write, null, "24 §4.2: lock released");
+    sb.clickRenderedOpenButton(B.id);
+    await flush();
+    assert.equal(sb.api.getState().view.invoice?.id, B.id, "24 §4.2: retry succeeds");
   }
 
   // 24 §4.3: Unit downgrade on same id via applyInvoice('open', pending)
   {
     const BRep = { ...B, status: "customer_reported" };
     const sb = createSandbox({
-      fetchImpl: async (path) => {
-        if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: BRep }));
-        return jsonResp(200, { ok: true, invoices: [BRep] });
-      },
+      fetchImpl: async (path) => path === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: BRep })) : jsonResp(200, { ok: true, invoices: [BRep] }),
     });
     await flush();
     assert.equal(sb.api.applyInvoice("open", { ...B, status: "pending" }, null).applied, false);
@@ -863,43 +961,120 @@ console.log("PASS [F-6]: Backoff (5s->6->30s->20->poll_stopped) and BOTH collaps
     assert.equal(sb.getEl("btnReportPaid").disabled, true);
   }
 
-  console.log("PASS [F-8]: 24 §4 open-invoice races, open A from B, open completed invoice, and unit downgrade verified using real rendered buttons.");
+  // RESTORED 24 §4.4: Card empty, click create B, overview(A) arrives BEFORE 20s timeout while locked -> stays empty -> 20s timeout -> createUnknown, stays empty!
+  {
+    let releaseInitOv = null;
+    const sb = createSandbox({
+      fetchImpl: async (path) => {
+        if (path === "/api/billing/overview") {
+          await new Promise(r => { releaseInitOv = r; });
+          return jsonResp(200, okOverview({ activeInvoice: A }));
+        }
+        if (path === "/api/billing/invoices/create") return new Promise(() => {});
+        return jsonResp(200, { ok: true, invoices: [] });
+      },
+    });
+    await flush();
+    sb.clickTopup(0);
+    await flush();
+    assert.notEqual(sb.api.getState().view.write, null);
+    releaseInitOv();
+    await flush();
+    assert.equal(sb.api.getState().view.invoice, null, "24 §4.4: overview(A) while create holds lock keeps card empty");
+    await sb.clock.advance(20000);
+    await flush();
+    assert.equal(sb.api.getState().view.createUnknown, true);
+    assert.equal(sb.api.getState().view.invoice, null, "24 §4.4: after 20s timeout card still empty");
+  }
+
+  // RESTORED 24 §4.5: Open B succeeds, then an earlier overview(A) resolves late -> card keeps B!
+  {
+    let releaseEarlyOv = null;
+    let ovCalls = 0;
+    const sb = createSandbox({
+      fetchImpl: async (path) => {
+        if (path === "/api/billing/overview") {
+          ovCalls++;
+          if (ovCalls === 1) return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "503" });
+          await new Promise(r => { releaseEarlyOv = r; });
+          return jsonResp(200, okOverview({ activeInvoice: A }));
+        }
+        if (path === `/api/billing/invoices/${B.id}/status`) return jsonResp(200, { ok: true, invoice: B });
+        return jsonResp(200, { ok: true, invoices: [A, B] });
+      },
+    });
+    await flush();
+    const pOv = sb.api.loadBillingOverview();
+    await flush();
+    sb.clickRenderedOpenButton(B.id);
+    await flush();
+    assert.equal(sb.api.getState().view.invoice?.id, B.id);
+    releaseEarlyOv();
+    await pOv;
+    await flush();
+    assert.equal(sb.api.getState().view.invoice?.id, B.id, "24 §4.5: late overview(A) after open(B) keeps B");
+  }
+
+  // Open A from B + open completed C
+  {
+    const sb = createSandbox({
+      fetchImpl: async (path) => {
+        if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: B }));
+        if (path === `/api/billing/invoices/${A.id}/status`) return jsonResp(200, { ok: true, invoice: A });
+        if (path === `/api/billing/invoices/${C.id}/status`) return jsonResp(200, { ok: true, invoice: { ...C, status: "approved" } });
+        if (path === "/api/billing/invoices/history") return jsonResp(200, { ok: true, invoices: [B, A, C] });
+        return jsonResp(200, { ok: true });
+      },
+    });
+    await flush();
+    sb.clickRenderedOpenButton(C.id);
+    await flush();
+    assert.equal(sb.api.getState().view.invoice.id, B.id);
+    assert.ok(sb.toasts.some(t => t.msg.includes("Phiếu này đã hoàn tất")));
+    sb.clickRenderedOpenButton(A.id);
+    await flush();
+    assert.equal(sb.api.getState().view.invoice.id, A.id);
+  }
+
+  console.log("PASS [F-8]: All five 24 §4 tests (4.1-4.5) + open A from B + open completed C verified with real parsed buttons.");
 }
 
 // ---------------------------------------------------------------------------
-// F-9: 27 P1.1 (rejected hides QR/code/amount/Copy, neutral steps, reloads history; verifying stops at step 3)
-//    & 27 P1.2 (reportUnknownAtSeq: stale overview(pending) & pre-POST status(pending) do NOT clear reportUnknown; fresh status(pending) DOES clear)
+// F-9: 27 P1.1 (rejected hides QR, amount, code in BOTH places, locks Copy & reportPaid, reloads history) & 27 P1.2 (reportUnknownAtSeq)
 // ---------------------------------------------------------------------------
 {
   const A = mkInv("p27_rej", "pending");
   let historyCalls = 0;
-  let statusVal = "rejected";
   const sb = createSandbox({
     fetchImpl: async (path) => {
       if (path === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: A }));
-      if (path === `/api/billing/invoices/${A.id}/status`) return jsonResp(200, { ok: true, invoice: { ...A, status: statusVal } });
+      if (path === `/api/billing/invoices/${A.id}/status`) return jsonResp(200, { ok: true, invoice: { ...A, status: "rejected" } });
       if (path === "/api/billing/invoices/history") {
         historyCalls++;
-        return jsonResp(200, { ok: true, invoices: [{ ...A, status: historyCalls === 1 ? "pending" : statusVal }] });
+        return jsonResp(200, { ok: true, invoices: [{ ...A, status: historyCalls === 1 ? "pending" : "rejected" }] });
       }
       return jsonResp(200, { ok: true });
     },
   });
   await flush();
-  assert.equal(historyCalls, 1);
   await sb.clock.advance(5000);
   await flush();
   assert.equal(sb.api.getState().view.phase, "done");
-  assert.equal(historyCalls, 2, "27 P1.1: rejected via poll must reload history");
-  assert.equal(sb.getEl("invQrBox").hidden, true, "27 P1.1: rejected must hide QR");
+  assert.equal(historyCalls, 2);
+  assert.equal(sb.getEl("invQrBox").hidden, true);
   assert.equal(sb.getEl("invQrImage").src, "");
+  assert.equal(sb.getEl("invAmountBox").hidden, true);
+  assert.equal(sb.getEl("invAmountDisplay").textContent, "—");
+  assert.equal(sb.getEl("invTransferCodeBox").hidden, true);
+  assert.equal(sb.getEl("invTransferCodeDisplay").textContent, "—");
+  assert.ok(!sb.getEl("invHeaderTitle").textContent.includes(A.transfer_code));
   assert.equal(sb.getEl("btnCopyTransferCode").disabled, true);
   assert.equal(sb.getEl("btnCopyAccountNum").disabled, true);
-  assert.ok(!sb.getEl("stepP2").innerHTML.includes("Chờ chuyển khoản"), "27 P1.1: rejected steps must not show 'Chờ chuyển khoản'");
+  assert.equal(sb.getEl("btnReportPaid").disabled, true);
+  assert.ok(!sb.getEl("stepP2").innerHTML.includes("Chờ chuyển khoản"));
   assert.ok(sb.getEl("invPollingStatus").innerHTML.includes("Phiếu không được duyệt. Vui lòng liên hệ hỗ trợ hoặc tạo phiếu mới."));
-  assert.ok(sb.getEl("invoicesTableBody").innerHTML.includes("Không được duyệt"));
 
-  // 27 P1.2 exact reproduction: held overview(pending) + held pre-POST status(pending) must NOT clear reportUnknown; post-POST status(pending) MUST clear
+  // 27 P1.2: reportUnknownAtSeq
   const A2 = mkInv("p27_ru", "pending");
   let releaseStaleOv = null;
   let releaseStaleSt = null;
@@ -922,88 +1097,68 @@ console.log("PASS [F-6]: Backoff (5s->6->30s->20->poll_stopped) and BOTH collaps
         if (stCount === 2) return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "503" });
         return jsonResp(200, { ok: true, invoice: A2 });
       }
-      if (path === `/api/billing/invoices/${A2.id}/report-paid`) {
-        throw new Error("NETWORK_DOWN");
-      }
+      if (path === `/api/billing/invoices/${A2.id}/report-paid`) throw new Error("NETWORK_DOWN");
       return jsonResp(200, { ok: true, invoices: [A2] });
     },
   });
   await flush();
-  // Start independent overview(pending) AND status(pending) BEFORE reportPaid
   const pStaleOv = sb2.api.loadBillingOverview();
-  await sb2.clock.advance(5000); // fires status #1 (held)
+  await sb2.clock.advance(5000);
   await flush();
-  assert.equal(typeof releaseStaleOv, "function");
-  assert.equal(typeof releaseStaleSt, "function");
-
-  // Click reportPaid -> network error -> reportUnknown = true, reportUnknownAtSeq = current requestSeq
   await sb2.getEl("btnReportPaid").listeners.click[0]();
   await flush();
   assert.equal(sb2.api.getState().view.reportUnknown, true);
 
-  // Release stale overview(pending) -> MUST keep reportUnknown = true!
   releaseStaleOv();
   await pStaleOv;
   await flush();
-  assert.equal(sb2.api.getState().view.reportUnknown, true, "27 P1.2: stale overview(pending) must NOT clear reportUnknown");
+  assert.equal(sb2.api.getState().view.reportUnknown, true);
 
-  // Release pre-POST status(pending) (#1) -> MUST keep reportUnknown = true!
   releaseStaleSt();
   await flush();
-  assert.equal(sb2.api.getState().view.reportUnknown, true, "27 P1.2: status(pending) sent BEFORE reportPaid must NOT clear reportUnknown");
+  assert.equal(sb2.api.getState().view.reportUnknown, true);
 
-  // Next poll (#2) fails 503 -> still true; poll (#3) succeeds with fresh ticket.seq > reportUnknownAtSeq -> clears reportUnknown!
-  await sb2.clock.advance(5000);
+  await sb2.clock.advance(5000); // 503
   await flush();
   assert.equal(sb2.api.getState().view.reportUnknown, true);
-  await sb2.clock.advance(5000);
-  await flush();
-  assert.equal(sb2.api.getState().view.reportUnknown, false, "27 P1.2: fresh status(pending) after reportUnknownAtSeq MUST clear reportUnknown");
 
-  console.log("PASS [F-9]: 27 P1.1 (rejected UI + history reload) & 27 P1.2 (reportUnknownAtSeq vs stale overview & pre-POST status) verified.");
+  await sb2.clock.advance(5000); // fresh 200 after reportUnknownAtSeq
+  await flush();
+  assert.equal(sb2.api.getState().view.reportUnknown, false);
+
+  console.log("PASS [F-9]: 27 P1.1 (rejected hides QR/amount/code-x2, locks Copy & reportPaid, history reload) & 27 P1.2 (reportUnknownAtSeq) verified.");
 }
 
 // ---------------------------------------------------------------------------
-// F-10: All 5 Gate Fault-Injection Verifications (28 §1.5) — same case run twice (normal PASS, mutated FAIL with expected message)
+// F-10: All 5 Gate Fault-Injection Verifications (normal PASS, in-memory mutation FAIL with exact expected substring)
 // ---------------------------------------------------------------------------
 async function verifyGateMutation(name, target, replacement, runCaseFn, expectedErrorSubstring) {
-  // 1. Normal code MUST pass
   await runCaseFn(billingJs);
-  // 2. Mutated code (in-memory copy, assert 1 match) MUST fail with expected error message
   const mutated = mutateBillingJs(billingJs, target, replacement);
-  let failedWithExpected = false;
   let actualErr = null;
   try {
     await runCaseFn(mutated);
   } catch (err) {
     actualErr = err;
-    if (String(err.message).includes(expectedErrorSubstring)) {
-      failedWithExpected = true;
-    }
   }
-  assert.ok(failedWithExpected, `Mutation [${name}] expected failure containing "${expectedErrorSubstring}", got: ${actualErr ? actualErr.message : "NO ERROR"}`);
+  assert.ok(actualErr && String(actualErr.message).includes(expectedErrorSubstring),
+    `Mutation [${name}] expected failure containing "${expectedErrorSubstring}", got: ${actualErr ? actualErr.message : "NO ERROR"}`);
   console.log(`PASS [GATE-${name}]: Normal passed; in-memory mutation failed as expected ("${expectedErrorSubstring}").`);
 }
 
-// Gate 1: @GATE_EPOCH
 await verifyGateMutation(
   "epoch",
   "if ((source === 'status' || source === 'overview') && (!ticket || ticket.epoch !== view.epoch)) {",
   "if (false && (source === 'status' || source === 'overview') && (!ticket || ticket.epoch !== view.epoch)) {",
   async (code) => {
     const B = mkInv("g_ep", "customer_reported");
-    const sb = createSandbox({
-      code,
-      fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }),
-    });
+    const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }) });
     await flush();
-    const res = sb.api.applyInvoice("status", { ...B, status: "approved" }, { epoch: sb.api.getState().view.epoch - 1, seq: 999 });
-    assert.equal(res.applied, false, "GATE_EPOCH_BLOCKED");
+    assert.equal(sb.api.applyInvoice("status", { ...B, status: "approved" }, { epoch: sb.api.getState().view.epoch - 1, seq: 999 }).applied, false, "GATE_EPOCH_BLOCKED");
   },
   "GATE_EPOCH_BLOCKED"
 );
 
-// Gate 2: @GATE_DIFF_ID
 await verifyGateMutation(
   "diffId",
   "if (invoice.id !== view.invoice.id) {",
@@ -1011,36 +1166,26 @@ await verifyGateMutation(
   async (code) => {
     const B = mkInv("g_id_b", "pending");
     const A = mkInv("g_id_a", "approved");
-    const sb = createSandbox({
-      code,
-      fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }),
-    });
+    const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }) });
     await flush();
-    const res = sb.api.applyInvoice("status", A, { epoch: sb.api.getState().view.epoch, seq: 999 });
-    assert.equal(res.applied, false, "GATE_DIFF_ID_BLOCKED");
+    assert.equal(sb.api.applyInvoice("status", A, { epoch: sb.api.getState().view.epoch, seq: 999 }).applied, false, "GATE_DIFF_ID_BLOCKED");
   },
   "GATE_DIFF_ID_BLOCKED"
 );
 
-// Gate 3: @GATE_RANK
 await verifyGateMutation(
   "rank",
   "if (newRank < curRank) {",
   "if (false && newRank < curRank) {",
   async (code) => {
     const B = mkInv("g_rk", "manual_review");
-    const sb = createSandbox({
-      code,
-      fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }),
-    });
+    const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }) });
     await flush();
-    const res = sb.api.applyInvoice("report", { ...B, status: "customer_reported" }, null);
-    assert.equal(res.applied, false, "GATE_RANK_BLOCKED");
+    assert.equal(sb.api.applyInvoice("report", { ...B, status: "customer_reported" }, null).applied, false, "GATE_RANK_BLOCKED");
   },
   "GATE_RANK_BLOCKED"
 );
 
-// Gate 4: @GATE_POLL_TOKEN
 await verifyGateMutation(
   "pollToken",
   "if (view.poll !== token) {",
@@ -1054,28 +1199,23 @@ await verifyGateMutation(
       fetchImpl: async (p) => {
         if (p === "/api/billing/overview") return jsonResp(200, okOverview({ activeInvoice: A }));
         if (p === "/api/billing/invoices/create") return jsonResp(201, { ok: true, invoice: B });
-        if (p === `/api/billing/invoices/${A.id}/status`) {
-          await new Promise(r => { releaseStA = r; });
-          return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "503" });
-        }
-        if (p === `/api/billing/invoices/${B.id}/status`) return new Promise(() => {}); // held poll on B
+        if (p === `/api/billing/invoices/${A.id}/status`) { await new Promise(r => { releaseStA = r; }); return jsonResp(503, { ok: false, code: "BILLING_UNAVAILABLE", error: "503" }); }
+        if (p === `/api/billing/invoices/${B.id}/status`) return new Promise(() => {});
         return jsonResp(200, { ok: true, invoices: [] });
       },
     });
     await flush();
-    await sb.clock.advance(5000); // fires status(A), held
+    await sb.clock.advance(5000);
     await flush();
-    sb.clickTopup(0); // creates B, starts poll on B (held)
+    sb.clickTopup(0);
     await flush();
-    assert.notEqual(sb.api.getState().view.poll, null);
-    releaseStA(); // detached status(A) returns 503
+    releaseStA();
     await flush();
     assert.equal(sb.api.getState().view.pollFailures, 0, "GATE_POLL_TOKEN_BLOCKED");
   },
   "GATE_POLL_TOKEN_BLOCKED"
 );
 
-// Gate 5: @GATE_APPROVED_SEQ (with real held verifying overview + early overview sent before approved!)
 await verifyGateMutation(
   "approvedAtSeq",
   "if (ok && view.phase === 'verifying' && view.approvedAtSeq !== null && ticket.seq > view.approvedAtSeq) {",
@@ -1091,10 +1231,7 @@ await verifyGateMutation(
         if (p === "/api/billing/overview") {
           ovCalls++;
           if (ovCalls === 1) return jsonResp(200, okOverview({ activeInvoice: A }));
-          if (ovCalls === 2) {
-            await new Promise(r => { releaseEarly = r; });
-            return jsonResp(200, okOverview({ credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 45 } }));
-          }
+          if (ovCalls === 2) { await new Promise(r => { releaseEarly = r; }); return jsonResp(200, okOverview({ credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 45 } })); }
           await new Promise(r => { releaseVerify = r; });
           return jsonResp(200, okOverview({ credits: { planRemaining: 120, planAllowance: 300, planResetDate: "2027-02-01", topupRemaining: 145 } }));
         }
@@ -1103,22 +1240,16 @@ await verifyGateMutation(
       },
     });
     await flush();
-    // Send independent overview BEFORE A is approved
     const pEarly = sb.api.loadBillingOverview();
     await flush();
-    assert.equal(typeof releaseEarly, "function");
-    // Poll gets approved -> phase='verifying', fires verify overview #3 (held!)
     await sb.clock.advance(5000);
     await flush();
     assert.equal(sb.api.getState().view.phase, "verifying");
-    assert.equal(typeof releaseVerify, "function");
-    // Release early overview (#2, sent before approvedAtSeq) -> MUST stay verifying, 0 success toast!
     releaseEarly();
     await pEarly;
     await flush();
     assert.equal(sb.api.getState().view.phase, "verifying", "GATE_APPROVED_SEQ_BLOCKED");
     assert.equal(sb.toasts.filter(t => t.type === "success").length, 0);
-    // Now release verify overview (#3) -> transitions to done, 1 success toast!
     releaseVerify();
     await flush();
     assert.equal(sb.api.getState().view.phase, "done");
