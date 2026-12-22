@@ -56,10 +56,23 @@ window.BestSellI18n = {
             footer_demo_solaris: 'Bất động sản đa dự án',
             footer_col_admin: 'Hệ thống quản trị',
             footer_col_resources: 'Tài nguyên & Hỗ trợ',
-            footer_note: '',
+            footer_signup: 'Đăng ký',
 
             // Home Hero & Sections
             nav_look_switch: 'Đổi giao diện',
+            look_so_cai: 'Sổ cái',
+            look_bang_hieu: 'Bảng hiệu',
+            look_xuong: 'Xưởng',
+            home_example_tag: 'Ví dụ',
+            home_look_a_order: 'Đơn #0142 · 2 túi cà phê · 318.000 ₫',
+            home_look_b_tag1: 'Bán lẻ',
+            home_look_b_tag2: 'Đồ uống',
+            home_look_b_tag3: 'Thời trang',
+            home_look_b_tag4: 'Nội thất',
+            home_look_b_tag5: 'Dịch vụ',
+            home_look_c_orders: 'đơn hôm nay',
+            home_look_c_rev: 'doanh thu',
+            home_look_c_prods: 'sản phẩm',
             hero_eyebrow: 'bestsell.vn · website bán hàng',
             hero_title: 'Tạo website bán hàng 0 đồng.',
             hero_desc: 'Dùng 3 tháng với đường dẫn mặc định. Mỗi cửa hàng đủ điều kiện kích hoạt một lần. Để dùng tiếp, xem các gói trả phí.',
@@ -133,10 +146,23 @@ window.BestSellI18n = {
             footer_demo_solaris: 'Multi-project real estate',
             footer_col_admin: 'Admin Portals',
             footer_col_resources: 'Docs & Support',
-            footer_note: '',
+            footer_signup: 'Sign up',
 
             // Home Hero & Sections
             nav_look_switch: 'Switch look',
+            look_so_cai: 'Ledger',
+            look_bang_hieu: 'Signboard',
+            look_xuong: 'Workshop',
+            home_example_tag: 'Example',
+            home_look_a_order: 'Order #0142 · 2 coffee bags · 318.000 ₫',
+            home_look_b_tag1: 'Retail',
+            home_look_b_tag2: 'Drinks',
+            home_look_b_tag3: 'Fashion',
+            home_look_b_tag4: 'Furniture',
+            home_look_b_tag5: 'Services',
+            home_look_c_orders: 'orders today',
+            home_look_c_rev: 'revenue',
+            home_look_c_prods: 'products',
             hero_eyebrow: 'bestsell.vn · online storefronts',
             hero_title: 'Create an online store for 0 VND.',
             hero_desc: 'Use for 3 months with a default URL. Each eligible store can activate once. To continue, view paid plans.',
@@ -205,6 +231,11 @@ window.BestSellI18n = {
             const key = el.getAttribute('data-i18n-placeholder');
             const val = this.t(key, '');
             if (val) el.placeholder = val;
+        });
+        document.querySelectorAll('[data-i18n-aria-label]').forEach(el => {
+            const key = el.getAttribute('data-i18n-aria-label');
+            const val = this.t(key, '');
+            if (val) el.setAttribute('aria-label', val);
         });
         document.querySelectorAll('.lang-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.lang === lang);

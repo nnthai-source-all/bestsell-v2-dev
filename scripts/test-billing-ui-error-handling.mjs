@@ -51,6 +51,9 @@ const { PLAN_CATALOG, annualOffers } = await import(pathToFileURL(join(ROOT, "wo
     label: m[2].replace(/\s+/g, " ").trim(),
   }));
   assert.equal(realOptions.length, 3, "selectPlanToPay must have 3 paid plan options");
+  const expectedPaidIds = ["enterprise", "pro_agency", "starter"];
+  const actualPaidIds = realOptions.map(o => o.value.split(":")[0]).sort();
+  assert.deepEqual(actualPaidIds, expectedPaidIds, `selectPlanToPay option IDs must be exactly {starter, pro_agency, enterprise} once each, got [${actualPaidIds.join(", ")}]`);
 
   const htmlIds = new Set([...billingHtml.matchAll(/\bid=["']([^"']+)["']/g)].map(m => m[1]));
   assert.ok(htmlIds.has("plansGrid"), "billing.html must contain #plansGrid");

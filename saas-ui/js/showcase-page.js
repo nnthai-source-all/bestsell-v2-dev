@@ -11,8 +11,12 @@
 
     function readDrafts() {
         try {
-            const parsed = JSON.parse(localStorage.getItem('bestsell_showcase_drafts') || '[]');
-            return { ok: true, list: Array.isArray(parsed) ? parsed : [] };
+            const raw = localStorage.getItem('bestsell_showcase_drafts');
+            if (raw === null) return { ok: true, list: [] };
+            if (raw === '') return { ok: false, list: [] };
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) return { ok: false, list: [] };
+            return { ok: true, list: parsed };
         } catch {
             return { ok: false, list: [] };
         }
@@ -20,6 +24,7 @@
 
     function renderSlots() {
         const { list: draftExtras } = readDrafts();
+        const safeExtras = draftExtras.filter(d => d && typeof d === 'object');
         const allCards = SLOTS.map(s => `
             <div class="card" style="border-style:dashed;border-color:var(--border-strong);background:var(--bg-canvas);">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -32,15 +37,15 @@
                     Đánh giá khách hàng &amp; số liệu thực tế sẽ chỉ hiển thị khi có hồ sơ xác nhận từ Ban điều hành.
                 </div>
             </div>
-        `).concat(draftExtras.map(d => `
+        `).concat(safeExtras.map(d => `
             <div class="card">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-                    <span class="mono muted-text" style="font-size:0.74rem;">${d.domain}</span>
+                    <span class="mono muted-text" style="font-size:0.74rem;">${d.domain || ''}</span>
                     <span class="pill pill-proto">Bản nháp chờ duyệt</span>
                 </div>
-                <h3 class="h3-card" style="margin-bottom:6px;">${d.brand}</h3>
-                <div class="pill pill-neutral" style="margin-bottom:8px;">${d.cat}</div>
-                <p class="muted-text" style="font-size:0.82rem;">${d.desc}</p>
+                <h3 class="h3-card" style="margin-bottom:6px;">${d.brand || ''}</h3>
+                <div class="pill pill-neutral" style="margin-bottom:8px;">${d.cat || ''}</div>
+                <p class="muted-text" style="font-size:0.82rem;">${d.desc || ''}</p>
             </div>
         `));
         document.getElementById('verifiedSlotsGrid').innerHTML = allCards.join('');

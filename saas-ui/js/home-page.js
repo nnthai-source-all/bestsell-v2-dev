@@ -161,6 +161,11 @@
             overviewFetched = true;
             try {
                 const res = await fetch('/api/billing/overview', { credentials: 'same-origin', cache: 'no-store' });
+                if (res.status === 401) {
+                    ctaState = { mode: 'anon', adminHref: null };
+                    renderPrimaryCtas();
+                    return;
+                }
                 if (!res.ok) {
                     ctaState = { mode: 'fallback', adminHref: null };
                     renderPrimaryCtas();

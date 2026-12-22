@@ -7,7 +7,7 @@
     function safeGetStorage(key, fallback) {
         try {
             const v = localStorage.getItem(key);
-            return v === null ? fallback : v;
+            return !v ? fallback : v;
         } catch {
             return fallback;
         }
@@ -20,16 +20,16 @@
             return false;
         }
     }
-    const VALID_LOOKS = { 'so-cai': true, 'bang-hieu': true, 'xuong': true };
+    const VALID_LOOKS = ['so-cai', 'bang-hieu', 'xuong'];
     const HAS_PUBLIC_LOOK = document.documentElement.hasAttribute('data-look');
     let _memLook = null;
 
     function getCurrentPublicLook() {
-        if (_memLook && VALID_LOOKS[_memLook]) return _memLook;
+        if (_memLook && VALID_LOOKS.includes(_memLook)) return _memLook;
         const saved = safeGetStorage('bestsell_look', null);
-        if (saved && VALID_LOOKS[saved]) return saved;
+        if (saved && VALID_LOOKS.includes(saved)) return saved;
         const attr = document.documentElement.getAttribute('data-look');
-        return VALID_LOOKS[attr] ? attr : 'so-cai';
+        return VALID_LOOKS.includes(attr) ? attr : 'so-cai';
     }
 
     function syncLookButtons(look) {
@@ -41,7 +41,7 @@
     }
 
     window.setPublicLook = function (look) {
-        if (!HAS_PUBLIC_LOOK || !VALID_LOOKS[look]) return;
+        if (!HAS_PUBLIC_LOOK || !VALID_LOOKS.includes(look)) return;
         _memLook = look;
         document.documentElement.setAttribute('data-look', look);
         safeSetStorage('bestsell_look', look);
@@ -148,10 +148,10 @@
             const curStyle = document.documentElement.getAttribute('data-style') || 'minimal';
             const curLook = HAS_PUBLIC_LOOK ? getCurrentPublicLook() : null;
             const lookBtnsHtml = (extraClass) => `
-                <div class="bs-look-switcher ${extraClass}" role="group" aria-label="Đổi giao diện">
-                    <button type="button" class="bs-look-btn ${curLook === 'so-cai' ? 'active' : ''}" data-shell-look="so-cai" aria-pressed="${curLook === 'so-cai' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#C8371B;" aria-hidden="true"></span><span>Sổ cái</span></button>
-                    <button type="button" class="bs-look-btn ${curLook === 'bang-hieu' ? 'active' : ''}" data-shell-look="bang-hieu" aria-pressed="${curLook === 'bang-hieu' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#14213D;" aria-hidden="true"></span><span>Bảng hiệu</span></button>
-                    <button type="button" class="bs-look-btn ${curLook === 'xuong' ? 'active' : ''}" data-shell-look="xuong" aria-pressed="${curLook === 'xuong' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#1F4D3A;" aria-hidden="true"></span><span>Xưởng</span></button>
+                <div class="bs-look-switcher ${extraClass}" role="group" aria-label="Đổi giao diện" data-i18n-aria-label="nav_look_switch">
+                    <button type="button" class="bs-look-btn ${curLook === 'so-cai' ? 'active' : ''}" data-shell-look="so-cai" aria-pressed="${curLook === 'so-cai' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#C8371B;" aria-hidden="true"></span><span data-i18n="look_so_cai">Sổ cái</span></button>
+                    <button type="button" class="bs-look-btn ${curLook === 'bang-hieu' ? 'active' : ''}" data-shell-look="bang-hieu" aria-pressed="${curLook === 'bang-hieu' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#14213D;" aria-hidden="true"></span><span data-i18n="look_bang_hieu">Bảng hiệu</span></button>
+                    <button type="button" class="bs-look-btn ${curLook === 'xuong' ? 'active' : ''}" data-shell-look="xuong" aria-pressed="${curLook === 'xuong' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#1F4D3A;" aria-hidden="true"></span><span data-i18n="look_xuong">Xưởng</span></button>
                 </div>`;
 
             headerHost.innerHTML = `
@@ -176,7 +176,7 @@
                                 </div>
                                 <a href="auth.html" id="pubAuthActionBtn" class="btn btn-secondary btn-sm hide-mobile" data-i18n="nav_login">Đăng nhập</a>
                                 <span class="pill pill-proto hide-mobile" style="font-size:0.68rem;" data-i18n="status_interactive_proto">Nguyên mẫu tương tác</span>
-                                <a href="builder.html" class="btn btn-primary btn-sm hide-mobile"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>
+                                ${HAS_PUBLIC_LOOK ? '<a href="builder.html" class="pub-nav-link hide-mobile" data-i18n="nav_start_ai">Thử AI Builder</a>' : '<a href="builder.html" class="btn btn-primary btn-sm hide-mobile"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>'}
                                 <button type="button" class="mobile-menu-toggle" data-shell-act="toggle-pub-menu" aria-label="Menu" aria-controls="pubMobileDrawer" aria-expanded="false">
                                     <i class="fa-solid fa-bars"></i>
                                 </button>
@@ -226,7 +226,7 @@
                     </div>
                     <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
                         <a href="auth.html" id="pubAuthMobileBtn" class="btn btn-secondary btn-sm" style="flex:1;" data-i18n="nav_login">Đăng nhập</a>
-                        <a href="builder.html" class="btn btn-primary btn-sm" style="flex:1;"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>
+                        ${HAS_PUBLIC_LOOK ? '<a href="builder.html" class="pub-nav-link" style="flex:1;text-align:center;" data-i18n="nav_start_ai">Thử AI Builder</a>' : '<a href="builder.html" class="btn btn-primary btn-sm" style="flex:1;"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>'}
                     </div>
                     ${HAS_PUBLIC_LOOK ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);">
                         <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:8px;" data-i18n="nav_look_switch">Đổi giao diện</div>
@@ -306,12 +306,11 @@
                                 <ul class="footer-links">
                                     <li><a href="showcase.html" data-i18n="nav_showcase"></a></li>
                                     <li><a href="support.html" data-i18n="nav_support"></a></li>
-                                    <li><a href="auth.html?tab=register">Đăng ký / Onboarding</a></li>
+                                    <li><a href="auth.html?tab=register" data-i18n="footer_signup">Đăng ký</a></li>
                                 </ul>
                             </div>
                         </div>
                         <div class="footer-bottom">
-                            <span data-i18n="footer_note"></span>
                             <span class="mono">bestsell.vn</span>
                         </div>
                     </div>
@@ -530,7 +529,7 @@
             }
             const data = await res.json();
             if (!data?.authenticated || !data.user) {
-                emit({ status: 'unauthenticated', adminHref: null });
+                emit({ status: 'error', adminHref: null });
                 return;
             }
             window.BestSellLiveAuth = data;

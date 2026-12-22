@@ -778,7 +778,10 @@ html[data-look] .home-redesign .bs-sample-link:hover {
     color: var(--look-link-hover);
 }
 
-html[data-look="so-cai"] .home-redesign .bs-steps-list,
+html[data-look="so-cai"] .home-redesign .bs-steps-list {
+    border-top-style: dashed;
+}
+
 html[data-look="so-cai"] .home-redesign .bs-sdvico-block,
 html[data-look="so-cai"] .home-redesign .bs-pricing-band {
     border-style: dashed;
