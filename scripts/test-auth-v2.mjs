@@ -1416,7 +1416,7 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
     "https://staging.bestsell.test",
     "https://staging.example",
     "https://dev.bestsell.local",
-    "https://app.bestsell.vn",
+    "https://www1.bestsell.vn",
   ]) {
     const misconfReq = await worker.fetch(
       new Request(`${spoofOrigin}/api/re-projects/${pMv.projectId}/domains/aud001-secure.vn/verify`, {
@@ -1427,6 +1427,7 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
       {
         ...env,
         ALLOW_LOCAL_MOCK_DOMAIN_VERIFY: "1",
+        BESTSELL_ALLOW_LOCAL_TEST_HOSTS: "1",
         BESTSELL_RUNTIME_ENV: "local",
         __LOCAL_TEST_DOMAIN_VERIFIER: "function(){ return { txtMatched: true, sslReady: true }; }",
       }

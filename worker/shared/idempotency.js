@@ -1,4 +1,5 @@
 import {sha256Hex} from './crypto.js';
+import {isHostMappingGuardError} from './host-routing.js';
 
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
 const ENDPOINTS = new Set(['public:orders', 'public:re_leads', 'public:re_bookings']);
@@ -71,6 +72,9 @@ export async function commitIdempotency(db, context, resource, statements) {
     }
     return {created: true};
   } catch (error) {
+    if (isHostMappingGuardError(error)) {
+      throw error;
+    }
     if (context) {
       const existing = await lookupIdempotency(db, context);
       if (existing) return existing;

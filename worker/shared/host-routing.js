@@ -1,0 +1,512 @@
+// BestSell V2 — Phase 1 Host-Resolves-Store Routing & Gating
+// Single source of truth for host classification, site_id target resolution,
+// compatibility mapping, transactional write guards, strict Origin verification,
+// and target-scoped static asset / route allowlists.
+
+export const MAIN_PUBLIC_ORIGIN = "https://bestsell.vn";
+export const MANAGED_SUBDOMAIN_TOKEN = "bestsell-managed-subdomain";
+
+// Exact-match compatibility mapping while site_domains does not yet have rows
+// for these two existing live shops (no startsWith!).
+export const LEGACY_COMPAT_SHOP_HOSTS = Object.freeze({
+  "shophongto.bestsell.vn": "shophongto",
+  "thao-rita.bestsell.vn": "thao-rita",
+});
+
+// Only explicitly configured system subdomains pass through as system hosts;
+// all other reserved/system subdomains (admin, api, app, mail, ...) return 404.
+export const ALLOWED_SYSTEM_SUBDOMAINS = new Set(["www1", "staging"]);
+
+const SINGLE_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const SDVICO_IMAGE_RE = /^\/saas-ui\/demos\/sdvico\/images\/[a-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/i;
+const STUDIO_DEMO_IMAGE_RE = /^\/saas-ui\/demos\/[a-z0-9-]+\/images\/[a-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/i;
+const RESERVED_SINGLE_SLUGS = new Set(
+  "admin api assets auth bds builder commerce docs favicon js mocvi orders pricing prototype quote saas-ui sites templates v2".split(" ")
+);
+
+const SHOP_ALLOWED_SCRIPTS = new Set([
+  "/saas-ui/js/shop-page.js",
+  "/saas-ui/js/public-write.js",
+]);
+const RE_ALLOWED_SCRIPTS = new Set([
+  "/saas-ui/js/re-master-store.js",
+  "/saas-ui/js/public-write.js",
+  "/saas-ui/demos/re-master/re-master-page.js",
+]);
+const STUDIO_ALLOWED_SCRIPTS = new Set([
+  "/saas-ui/js/public-write.js",
+]);
+
+function cleanHostname(raw) {
+  return String(raw || "").trim().toLowerCase().replace(/:\d+$/, "").replace(/\.+$/, "");
+}
+
+function isCloudflareRequest(request) {
+  return Boolean(request && typeof request.cf === "object" && request.cf !== null);
+}
+
+function allowLocalTestHosts(request, env) {
+  if (isCloudflareRequest(request)) return false;
+  return String(env?.BESTSELL_ALLOW_LOCAL_TEST_HOSTS || "").trim() === "1";
+}
+
+function allowLoopbackMainHost(request, env, url) {
+  if (isCloudflareRequest(request)) return false;
+  if (env && Object.prototype.hasOwnProperty.call(env, "__LOCAL_PEER_IS_LOOPBACK")) {
+    if (env.__LOCAL_PEER_IS_LOOPBACK !== true) return false;
+    // On serve-vps.mjs without explicit local-test flag, restrict loopback strictly to /api/health
+    if (!allowLocalTestHosts(request, env)) {
+      return url?.pathname === "/api/health";
+    }
+    return true;
+  }
+  return true;
+}
+
+/**
+ * Resolve target kind strictly by full-string site_id convention (never splitting on '-'):
+ * - `shop-${tenantId}` -> shop
+ * - `studio-${tenantId}` -> studio
+ * - otherwise must match a published row in `re_projects` for `(site_id, store_id)` -> re_project
+ */
+export async function resolveDomainTarget(db, row) {
+  if (!row || !row.tenant_id || !row.site_id) return null;
+  const tenantId = String(row.tenant_id).trim().toLowerCase();
+  const siteId = String(row.site_id).trim();
+  if (!tenantId || !siteId) return null;
+
+  if (siteId === `shop-${tenantId}`) {
+    return { targetKind: "shop", tenantId, siteId, projectId: null, projectSlug: null };
+  }
+  if (siteId === `studio-${tenantId}`) {
+    return { targetKind: "studio", tenantId, siteId, projectId: null, projectSlug: null };
+  }
+
+  const proj = await db.prepare(
+    "SELECT project_id, site_id, store_id, slug FROM re_projects " +
+    "WHERE site_id = ? AND store_id = ? AND published_json IS NOT NULL LIMIT 1"
+  ).bind(siteId, tenantId).first();
+  if (!proj) return null;
+
+  return {
+    targetKind: "re_project",
+    tenantId,
+    siteId,
+    projectId: proj.project_id,
+    projectSlug: proj.slug,
+  };
+}
+
+/**
+ * Five-way host classifier executed BEFORE every route handler.
+ * Never treats unclassified/unknown hosts as `main`.
+ */
+export async function classifyRequestHost(request, env, url, deps) {
+  const { resolveTrustedHost, isSystemSubdomain, normalizeCustomDomain } = deps;
+  const host = cleanHostname(resolveTrustedHost(request, env, url));
+  if (!host) {
+    return { kind: "unassigned", host: "", reason: "EMPTY_HOST" };
+  }
+
+  const localAllowed = allowLocalTestHosts(request, env);
+  const loopbackAllowed = allowLoopbackMainHost(request, env, url);
+
+  // 1. Main host (production main domain; loopback separated from test hosts)
+  if (
+    host === "bestsell.vn" ||
+    host === "www.bestsell.vn" ||
+    (loopbackAllowed && (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]"
+    )) ||
+    (localAllowed && (
+      host === "bestsell.local" ||
+      host === "dev.bestsell.local"
+    ))
+  ) {
+    return { kind: "main", host };
+  }
+
+  // 2/3/4. Any *.bestsell.vn (or *.localhost in local/test harness)
+  const isBestSellSub = host.endsWith(".bestsell.vn");
+  const isLocalSub = localAllowed && host.endsWith(".localhost");
+  if (isBestSellSub || isLocalSub) {
+    const suffix = isBestSellSub ? ".bestsell.vn" : ".localhost";
+    const prefix = host.slice(0, -suffix.length);
+    if (!prefix || prefix.includes(".") || !SINGLE_LABEL_RE.test(prefix)) {
+      return { kind: "unassigned", host, reason: "INVALID_OR_MULTILABEL_SUBDOMAIN" };
+    }
+    const label = prefix;
+    if (isSystemSubdomain(label)) {
+      if (ALLOWED_SYSTEM_SUBDOMAINS.has(label)) {
+        return { kind: "system", host, label };
+      }
+      return { kind: "unassigned", host, reason: "SYSTEM_SUBDOMAIN_BLOCKED" };
+    }
+
+    const canonicalDomain = `${label}.bestsell.vn`;
+    if (!env?.DB) {
+      return { kind: "db_error", host, domain: canonicalDomain, reason: "DB_UNAVAILABLE" };
+    }
+
+    let domainRow;
+    try {
+      domainRow = await env.DB.prepare(
+        "SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status, updated_at " +
+        "FROM site_domains WHERE domain = ? LIMIT 1"
+      ).bind(canonicalDomain).first();
+    } catch {
+      return { kind: "db_error", host, domain: canonicalDomain, reason: "DOMAIN_LOOKUP_FAILED" };
+    }
+
+    if (domainRow) {
+      if (
+        domainRow.verification_token !== MANAGED_SUBDOMAIN_TOKEN ||
+        domainRow.dns_status !== "verified" ||
+        domainRow.ssl_status !== "active"
+      ) {
+        return { kind: "unassigned", host, domain: canonicalDomain, reason: "DOMAIN_INACTIVE" };
+      }
+      let target;
+      try {
+        target = await resolveDomainTarget(env.DB, domainRow);
+      } catch {
+        return { kind: "db_error", host, domain: canonicalDomain, reason: "TARGET_LOOKUP_FAILED" };
+      }
+      if (!target) {
+        return { kind: "unassigned", host, domain: canonicalDomain, reason: "INVALID_TARGET" };
+      }
+      return {
+        kind: "tenant_host",
+        host,
+        domain: canonicalDomain,
+        label,
+        tenantId: target.tenantId,
+        targetKind: target.targetKind,
+        siteId: target.siteId,
+        projectId: target.projectId,
+        projectSlug: target.projectSlug,
+        source: "site_domains",
+      };
+    }
+
+    // No row in site_domains: exact-match compatibility mapping for the two existing live shops
+    const compatTenant = Object.prototype.hasOwnProperty.call(LEGACY_COMPAT_SHOP_HOSTS, canonicalDomain)
+      ? LEGACY_COMPAT_SHOP_HOSTS[canonicalDomain]
+      : null;
+    if (compatTenant) {
+      return {
+        kind: "tenant_host",
+        host,
+        domain: canonicalDomain,
+        label,
+        tenantId: compatTenant,
+        targetKind: "shop",
+        siteId: `shop-${compatTenant}`,
+        projectId: null,
+        projectSlug: null,
+        source: "compat",
+      };
+    }
+
+    return { kind: "unassigned", host, domain: canonicalDomain, reason: "UNASSIGNED_SUBDOMAIN" };
+  }
+
+  // 5. Custom domain outside bestsell.vn
+  const customDomain = normalizeCustomDomain(host);
+  if (customDomain) {
+    return { kind: "custom_domain", host, domain: customDomain };
+  }
+
+  return { kind: "unassigned", host, reason: "UNCLASSIFIED_HOST" };
+}
+
+/**
+ * Build an atomic SQLite assertion statement to include INSIDE db.batch([...])
+ * for every tenant-host write (orders, b2b-quotes, leads, bookings).
+ *
+ * When the mapping is still valid, `WHERE NOT (...)` evaluates to false and inserts 0 rows.
+ * When the mapping has changed/been revoked/unpublished, it attempts to insert NULL into
+ * NOT NULL column `site_domains.site_id`, forcing SQLite/D1 to abort and roll back the
+ * ENTIRE transaction (including primary rows, snapshots, assignments, and idempotency keys).
+ */
+export function buildHostMappingGuardStatement(db, hostCtx) {
+  if (!hostCtx || hostCtx.kind !== "tenant_host" || !db) return null;
+
+  if (hostCtx.source === "site_domains") {
+    if (hostCtx.targetKind === "re_project") {
+      return db.prepare(
+        "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+        "SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL " +
+        "WHERE NOT EXISTS (" +
+          "SELECT 1 FROM site_domains d " +
+          "JOIN re_projects p ON p.site_id = d.site_id AND p.store_id = d.tenant_id " +
+          "WHERE d.domain = ? AND d.site_id = ? AND d.tenant_id = ? " +
+          "AND d.verification_token = ? AND d.dns_status = 'verified' AND d.ssl_status = 'active' " +
+          "AND p.project_id = ? AND p.published_json IS NOT NULL" +
+        ")"
+      ).bind(hostCtx.domain, hostCtx.siteId, hostCtx.tenantId, MANAGED_SUBDOMAIN_TOKEN, hostCtx.projectId);
+    }
+    return db.prepare(
+      "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+      "SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL " +
+      "WHERE NOT EXISTS (" +
+        "SELECT 1 FROM site_domains " +
+        "WHERE domain = ? AND site_id = ? AND tenant_id = ? " +
+        "AND verification_token = ? AND dns_status = 'verified' AND ssl_status = 'active'" +
+      ")"
+    ).bind(hostCtx.domain, hostCtx.siteId, hostCtx.tenantId, MANAGED_SUBDOMAIN_TOKEN);
+  }
+
+  // Compat source: valid only if exact compat pair AND (no row exists OR newly migrated row matches completely)
+  const compatTenant = Object.prototype.hasOwnProperty.call(LEGACY_COMPAT_SHOP_HOSTS, hostCtx.domain)
+    ? LEGACY_COMPAT_SHOP_HOSTS[hostCtx.domain]
+    : null;
+  if (!compatTenant || compatTenant !== hostCtx.tenantId || hostCtx.targetKind !== "shop") {
+    // Always fail closed
+    return db.prepare(
+      "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+      "SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"
+    );
+  }
+  return db.prepare(
+    "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+    "SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL " +
+    "WHERE NOT (" +
+      "NOT EXISTS (SELECT 1 FROM site_domains WHERE domain = ?) " +
+      "OR EXISTS (" +
+        "SELECT 1 FROM site_domains " +
+        "WHERE domain = ? AND site_id = ? AND tenant_id = ? " +
+        "AND verification_token = ? AND dns_status = 'verified' AND ssl_status = 'active'" +
+      ")" +
+    ")"
+  ).bind(hostCtx.domain, hostCtx.domain, hostCtx.siteId, hostCtx.tenantId, MANAGED_SUBDOMAIN_TOKEN);
+}
+
+export function isHostMappingGuardError(err) {
+  const msg = String(err?.message || err || "");
+  return /NOT NULL constraint failed:\s*site_domains\.site_id\b/i.test(msg);
+}
+
+/**
+ * Strict Origin check for public write POSTs on tenant hosts:
+ * - Rejects cross-site Sec-Fetch-Site
+ * - Requires non-empty, non-"null" Origin header matching exact url.origin
+ * - NEVER accepts Referer as a substitute for Origin
+ */
+export function requireStrictSameOrigin(request, url) {
+  const secFetchSite = (request.headers.get("Sec-Fetch-Site") || "").trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin") {
+    return {
+      ok: false,
+      status: 403,
+      code: secFetchSite === "cross-site" ? "CROSS_SITE_FORBIDDEN" : "INVALID_FETCH_SITE",
+      error: "Yêu cầu không xuất phát từ cùng origin.",
+    };
+  }
+  const rawOrigin = request.headers.get("Origin");
+  if (rawOrigin === null || rawOrigin.trim() === "") {
+    return {
+      ok: false,
+      status: 403,
+      code: "MISSING_ORIGIN",
+      error: "Thiếu header Origin hợp lệ cho thao tác ghi.",
+    };
+  }
+  const trimmed = rawOrigin.trim();
+  if (trimmed.toLowerCase() === "null") {
+    return {
+      ok: false,
+      status: 403,
+      code: "INVALID_ORIGIN",
+      error: "Origin null không được chấp nhận.",
+    };
+  }
+  let parsedOrigin = null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      parsedOrigin = parsed.origin;
+    }
+  } catch {}
+  if (!parsedOrigin || parsedOrigin !== url.origin) {
+    return {
+      ok: false,
+      status: 403,
+      code: "INVALID_ORIGIN",
+      error: "Origin không khớp với máy chủ.",
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Validate query/body storeId & shop parameters on tenant hosts (rejects non-string
+ * types and any value that disagrees with hostCtx.tenantId).
+ */
+export function verifyNoConflictingStoreParams(url, body, hostCtx) {
+  if (!hostCtx || hostCtx.kind !== "tenant_host") return { ok: true };
+  if (url && url.searchParams) {
+    for (const k of ["shop", "storeId"]) {
+      for (const v of url.searchParams.getAll(k)) {
+        const clean = String(v || "").trim().toLowerCase();
+        if (clean && clean !== hostCtx.tenantId) {
+          return { ok: false, status: 404, code: "STORE_MISMATCH", error: "Tham số cửa hàng không khớp với tên miền hiện tại." };
+        }
+      }
+    }
+  }
+  if (body && typeof body === "object") {
+    for (const k of ["storeId", "shop"]) {
+      if (Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined) {
+        if (typeof body[k] !== "string") {
+          return { ok: false, status: 400, code: "INVALID_STORE_PARAM", error: "Tham số cửa hàng không hợp lệ." };
+        }
+        const clean = body[k].trim().toLowerCase();
+        if (clean && clean !== hostCtx.tenantId) {
+          return { ok: false, status: 404, code: "STORE_MISMATCH", error: "Cửa hàng không khớp với tên miền hiện tại." };
+        }
+      }
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Validate expectedStoreId (from JSON body or header `X-BestSell-Expected-Store`)
+ * on tenant-host writes to prevent stale tabs from writing after host reassignment.
+ */
+export function verifyExpectedStoreId(request, body, hostCtx) {
+  if (!hostCtx || hostCtx.kind !== "tenant_host") return { ok: true };
+  if (body && Object.prototype.hasOwnProperty.call(body, "expectedStoreId") && body.expectedStoreId !== undefined && typeof body.expectedStoreId !== "string") {
+    return { ok: false, status: 400, code: "INVALID_EXPECTED_STORE", error: "Mã cửa hàng kỳ vọng không hợp lệ." };
+  }
+  const fromBody = typeof body?.expectedStoreId === "string" ? body.expectedStoreId.trim().toLowerCase() : "";
+  const fromHeader = (request.headers.get("X-BestSell-Expected-Store") || "").trim().toLowerCase();
+  if (fromBody && fromHeader && fromBody !== fromHeader) {
+    return { ok: false, status: 409, code: "STORE_CONTEXT_MISMATCH", error: "Mã cửa hàng kỳ vọng không nhất quán. Vui lòng tải lại trang." };
+  }
+  const expected = fromBody || fromHeader;
+  if (!expected) {
+    return { ok: false, status: 409, code: "MISSING_EXPECTED_STORE", error: "Thiếu mã cửa hàng kỳ vọng từ phiên tải trang. Vui lòng tải lại trang." };
+  }
+  if (expected !== hostCtx.tenantId) {
+    return { ok: false, status: 409, code: "STALE_STORE_CONTEXT", error: "Cửa hàng tại địa chỉ này vừa thay đổi. Vui lòng tải lại trang." };
+  }
+  return { ok: true };
+}
+
+/**
+ * Target-scoped static asset allowlist on tenant hosts (no HTML, no admin scripts).
+ * Dispatched directly to static serving BEFORE handleRealEstateSite (fixes P0.1 & P1.4 & P2).
+ */
+export function isAllowedTenantStaticAsset(pathname, hostCtx) {
+  if (pathname === "/favicon.ico" || pathname === "/robots.txt") return true;
+  if (
+    pathname.startsWith("/saas-ui/css/") ||
+    pathname.startsWith("/saas-ui/assets/") ||
+    pathname.startsWith("/assets/")
+  ) {
+    return !pathname.toLowerCase().endsWith(".html");
+  }
+  const target = hostCtx?.targetKind;
+  if (target === "shop") {
+    if (SHOP_ALLOWED_SCRIPTS.has(pathname)) return true;
+    if (SDVICO_IMAGE_RE.test(pathname)) return true;
+    return false;
+  }
+  if (target === "re_project") {
+    return RE_ALLOWED_SCRIPTS.has(pathname);
+  }
+  if (target === "studio") {
+    if (STUDIO_ALLOWED_SCRIPTS.has(pathname)) return true;
+    if (STUDIO_DEMO_IMAGE_RE.test(pathname)) return true;
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Check whether a request path/method is allowed on a `tenant_host` before dispatching.
+ */
+export function checkTenantHostRoutePolicy(pathname, method, hostCtx, pageLabels) {
+  const m = String(method || "GET").toUpperCase();
+  const isRead = m === "GET" || m === "HEAD";
+
+  // 1. Target-scoped static assets
+  if (isAllowedTenantStaticAsset(pathname, hostCtx)) {
+    return isRead
+      ? { allowed: true, directStatic: pathname !== "/favicon.ico" && pathname !== "/robots.txt" }
+      : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+  }
+
+  // 2. Scoped media (tenant ownership verified inside handler)
+  if (pathname.startsWith("/api/public/media/")) {
+    return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+  }
+
+  // 3. Target-specific allowlists
+  if (hostCtx.targetKind === "shop") {
+    if (pathname === "/" || pathname === "" || pathname === "/saas-ui/shop.html") {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (pathname === "/api/public/catalog") {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (pathname === "/api/public/b2b-quotes") {
+      return m === "POST" ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (/^\/api\/public\/stores\/[^/]+\/catalog$/.test(pathname)) {
+      return m === "GET" ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (/^\/api\/public\/stores\/[^/]+\/orders$/.test(pathname)) {
+      return m === "POST" ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (/^\/api\/public\/shop-content\/[a-z0-9-]+$/.test(pathname)) {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (pathname.startsWith("/api/public/glp/")) {
+      return m === "GET" ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    return { allowed: false, status: 404, code: "NOT_FOUND", error: "Không tìm thấy trang trên cửa hàng này." };
+  }
+
+  if (hostCtx.targetKind === "studio") {
+    if (pathname === "/" || pathname === "") {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    const slug = pathname.slice(1).replace(/\/$/, "");
+    if (pageLabels && pageLabels.has(slug)) {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (pathname.startsWith("/sites/")) {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (pathname.startsWith("/api/public/glp/")) {
+      return m === "GET" ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    return { allowed: false, status: 404, code: "NOT_FOUND", error: "Không tìm thấy trang." };
+  }
+
+  if (hostCtx.targetKind === "re_project") {
+    if (pathname === "/" || pathname === "") {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    if (/^\/api\/public\/re-projects\/[^/]+\/[^/]+(\/leads|\/bookings)?$/.test(pathname)) {
+      return { allowed: true };
+    }
+    if (pathname.startsWith("/api/public/quotes/") || pathname.startsWith("/quote/")) {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    // Single-segment project slug — block system/reserved paths like /bds and /bds/ BEFORE slug check!
+    const singleMatch = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/.exec(pathname);
+    if (singleMatch && !RESERVED_SINGLE_SLUGS.has(singleMatch[1])) {
+      return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
+    }
+    return { allowed: false, status: 404, code: "NOT_FOUND", error: "Không tìm thấy trang dự án." };
+  }
+
+  return { allowed: false, status: 404, code: "NOT_FOUND", error: "Không tìm thấy tài nguyên." };
+}

@@ -1,4 +1,13 @@
 import { monthlyGrantStatements, paidTermStatus } from "./shared/billing-reconciliation.js";
+import {
+  buildHostMappingGuardStatement,
+  classifyRequestHost,
+  checkTenantHostRoutePolicy,
+  isHostMappingGuardError,
+  requireStrictSameOrigin,
+  verifyExpectedStoreId,
+  verifyNoConflictingStoreParams,
+} from "./shared/host-routing.js";
 import { PLAN_CATALOG } from "./shared/plan-catalog.js";
 import { billingOffer, reconcileBillingInvoice, settlePlanSubscription, subscriptionTerms } from "./shared/billing-reconciliation.js";
 import {
@@ -1664,9 +1673,26 @@ async function loadOrderCatalog(db, storeId) {
   return catalog;
 }
 
-async function handleCreateOrder(request, env, storeId) {
+async function handleCreateOrder(request, env, storeId, hostCtx = null, url = null) {
   if (!env?.DB) {
     return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu D1 (DB).");
+  }
+  const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
+  if (isTenantHost && typeof env.DB.batch !== "function") {
+    return errorResponse(503, "TRANSACTIONAL_WRITE_UNAVAILABLE", "Cơ sở dữ liệu không hỗ trợ giao dịch ghi nguyên tử.");
+  }
+  let preParsedBody = null;
+  if (isTenantHost) {
+    const parsed = await readJsonBody(request);
+    if (parsed.error) return parsed.error;
+    preParsedBody = parsed.body;
+    const conflictCheck = verifyNoConflictingStoreParams(url, preParsedBody, hostCtx);
+    if (!conflictCheck.ok) return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
+    const expCheck = verifyExpectedStoreId(request, preParsedBody, hostCtx);
+    if (!expCheck.ok) return errorResponse(expCheck.status, expCheck.code, expCheck.error);
+    if (!Array.isArray(preParsedBody?.items) || preParsedBody.items.length === 0 || preParsedBody.items.length > 50) {
+      return errorResponse(400, "INVALID_ITEMS", "Giỏ hàng phải có từ 1 đến 50 dòng sản phẩm hợp lệ.");
+    }
   }
   let meta = STORE_META[storeId];
   if (!meta && storeId) {
@@ -1691,8 +1717,12 @@ async function handleCreateOrder(request, env, storeId) {
     return rateLimitResponse(ipRl, "Bạn gửi quá nhiều yêu cầu đặt hàng. Vui lòng thử lại sau ít phút.");
   }
 
-  const { body, error } = await readJsonBody(request);
-  if (error) return error;
+  let body = preParsedBody;
+  if (!body) {
+    const parsed = await readJsonBody(request);
+    if (parsed.error) return parsed.error;
+    body = parsed.body;
+  }
 
   if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
     return errorResponse(400, "INVALID_ITEMS", "Giỏ hàng phải có từ 1 đến 50 dòng sản phẩm hợp lệ.");
@@ -1849,6 +1879,7 @@ async function handleCreateOrder(request, env, storeId) {
     const candidate = `${codePrefix}${generateTokenHex(4).toUpperCase()}`;
 
     try {
+      const guardStatement = isTenantHost ? buildHostMappingGuardStatement(env.DB, hostCtx) : null;
       const orderStatement = env.DB
         .prepare(
           "INSERT INTO staging_orders (order_code, store_id, store_name, status, payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd, total_qty, fulfillment_method, pickup_point_id, pickup_point_label, delivery_address, items_json, customer_name, customer_phone, customer_note, created_at, is_test_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)"
@@ -1890,17 +1921,31 @@ async function handleCreateOrder(request, env, storeId) {
             )
         : null;
       if (idempotency.context) {
-        const writeBatch = snapshotStatement ? [orderStatement, snapshotStatement] : [orderStatement];
+        const writeBatch = [
+          ...(guardStatement ? [guardStatement] : []),
+          orderStatement,
+          ...(snapshotStatement ? [snapshotStatement] : []),
+        ];
         const saved = await commitIdempotency(env.DB, idempotency.context, {type: "order", id: candidate}, writeBatch);
         if (!saved.created) return replayPublicWrite(env.DB, saved);
-      } else if (snapshotStatement) {
-        await env.DB.batch([orderStatement, snapshotStatement]);
+      } else if (typeof env.DB.batch === "function") {
+        const writeBatch = [
+          ...(guardStatement ? [guardStatement] : []),
+          orderStatement,
+          ...(snapshotStatement ? [snapshotStatement] : []),
+        ];
+        await env.DB.batch(writeBatch);
+      } else if (isTenantHost) {
+        return errorResponse(503, "TRANSACTIONAL_WRITE_UNAVAILABLE", "Cơ sở dữ liệu không hỗ trợ giao dịch ghi nguyên tử.");
       } else {
         await orderStatement.run();
       }
       orderCode = candidate;
       break;
     } catch (err) {
+      if (isHostMappingGuardError(err)) {
+        return errorResponse(409, "HOST_MAPPING_CHANGED", "Địa chỉ cửa hàng vừa thay đổi. Vui lòng tải lại trang.");
+      }
       const msg = String(err?.message || "");
       if (msg.toLowerCase().includes("unique")) {
         continue;
@@ -5103,7 +5148,7 @@ async function handleUpdateOrderStatus(request, env, url, orderCode, requestedSt
   });
 }
 
-async function handleApi(request, env, url) {
+async function handleApi(request, env, url, hostCtx = null) {
   const path = url.pathname;
   const method = request.method.toUpperCase();
 
@@ -5186,6 +5231,20 @@ async function handleApi(request, env, url) {
     if (parts.length === 2) {
       const storeId = decodeURIComponent(parts[0]).trim().toLowerCase();
       const sub = parts[1].toLowerCase();
+      const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
+      if (isTenantHost) {
+        if (storeId !== hostCtx.tenantId) {
+          return errorResponse(404, "STORE_NOT_FOUND", "Cửa hàng không khớp với tên miền hiện tại.");
+        }
+        for (const k of ["shop", "storeId"]) {
+          for (const v of url.searchParams.getAll(k)) {
+            const clean = String(v || "").trim().toLowerCase();
+            if (clean && clean !== hostCtx.tenantId) {
+              return errorResponse(404, "STORE_MISMATCH", "Tham số cửa hàng không khớp với tên miền hiện tại.");
+            }
+          }
+        }
+      }
       if (sub === "catalog" && method === "GET") {
         const meta = STORE_META[storeId];
         const catalog = CATALOGS[storeId];
@@ -5206,7 +5265,13 @@ async function handleApi(request, env, url) {
         });
       }
       if (sub === "orders" && method === "POST") {
-        return handleCreateOrder(request, env, storeId);
+        if (isTenantHost) {
+          const originCheck = requireStrictSameOrigin(request, url);
+          if (!originCheck.ok) {
+            return errorResponse(originCheck.status, originCheck.code, originCheck.error);
+          }
+        }
+        return handleCreateOrder(request, env, storeId, hostCtx, url);
       }
     }
     return errorResponse(404, "NOT_FOUND", "Không tìm thấy endpoint công khai.");
@@ -5310,12 +5375,6 @@ async function handleStatic(request, env, url) {
   }
 
   const p = url.pathname;
-  const host = (url.hostname || "").trim().toLowerCase();
-  if (host === "shophongto.bestsell.vn" || host.startsWith("shophongto.")) {
-    if (p === "/" || p === "" || p === "/index.html" || p === "/index.php") {
-      return Response.redirect(new URL("/saas-ui/shop.html?shop=shophongto", url.origin), 302);
-    }
-  }
   if (p === "/shop/shophongto" || p === "/shop/shophongto/" || p === "/shophongto" || p === "/shophongto/") {
     return Response.redirect(new URL("/saas-ui/shop.html?shop=shophongto", url.origin), 302);
   }
@@ -6573,7 +6632,7 @@ const RESERVED_RE_SLUGS = new Set("admin api assets auth bds builder commerce do
 const PUBLISH_ADDRESS_MODES = new Set(["subdirectory", "subdomain", "custom_domain"]);
 const RESERVED_BESTSELL_SUBDOMAINS = new Set([
   ...RESERVED_RE_SLUGS,
-  "www", "app", "mail", "smtp", "cdn", "help", "support", "status", "staging", "dev", "test",
+  "www", "www1", "app", "mail", "smtp", "cdn", "help", "support", "status", "staging", "dev", "test",
   "beta", "static", "media", "blog", "demo", "bestsell", "ns1", "ns2", "ftp", "portal", "dashboard", "localhost"
 ]);
 const RE_ID = /^[a-f0-9]{32}$/;
@@ -7073,7 +7132,7 @@ async function handleRealEstateSlug(request, env, url, session, projectId) {
   });
 }
 
-async function handleRealEstateApi(request, env, url) {
+async function handleRealEstateApi(request, env, url, hostCtx = null) {
   if (!env?.DB) return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu.");
   const path = url.pathname;
   const method = request.method;
@@ -7115,8 +7174,18 @@ async function handleRealEstateApi(request, env, url) {
   const publicRoute = /^\/api\/public\/re-projects\/([^/]+)\/([^/]+)(\/leads|\/bookings)?$/.exec(path);
   if (publicRoute) {
     const [, store, slug, subPath] = publicRoute;
+    const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
     if (store.length > 80 || slug.length > 80 || !RE_SLUG.test(store) || !RE_SLUG.test(slug)) {
       return errorResponse(404, "PROJECT_NOT_FOUND", "Không tìm thấy dự án.");
+    }
+    if (isTenantHost) {
+      if (hostCtx.targetKind !== "re_project" || store !== hostCtx.tenantId) {
+        return errorResponse(404, "PROJECT_NOT_FOUND", "Không tìm thấy dự án trên tên miền này.");
+      }
+      const matchesProject = RE_ID.test(slug) ? slug === hostCtx.projectId : slug === hostCtx.projectSlug;
+      if (!matchesProject) {
+        return errorResponse(404, "PROJECT_NOT_FOUND", "Dự án không thuộc tên miền hiện tại.");
+      }
     }
     if (method !== (subPath ? "POST" : "GET")) {
       return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
@@ -7139,10 +7208,29 @@ async function handleRealEstateApi(request, env, url) {
       return errorResponse(503, "PROJECT_IDENTITY_UNAVAILABLE", "Dự án cần cập nhật mã định danh trước khi nhận yêu cầu.");
     }
 
-    const pubOriginErr = requirePublicFormOrigin(request, url);
-    if (pubOriginErr) return pubOriginErr;
+    if (isTenantHost) {
+      if (typeof env.DB.batch !== "function") {
+        return errorResponse(503, "TRANSACTIONAL_WRITE_UNAVAILABLE", "Cơ sở dữ liệu không hỗ trợ giao dịch ghi nguyên tử.");
+      }
+      const strictOrigin = requireStrictSameOrigin(request, url);
+      if (!strictOrigin.ok) return errorResponse(strictOrigin.status, strictOrigin.code, strictOrigin.error);
+    } else {
+      const pubOriginErr = requirePublicFormOrigin(request, url);
+      if (pubOriginErr) return pubOriginErr;
+    }
     if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return errorResponse(415, "UNSUPPORTED_MEDIA_TYPE", "Cần gửi dữ liệu JSON.");
+    }
+
+    let preParsedReBody = null;
+    if (isTenantHost) {
+      const parsed = await readJsonBody(request);
+      if (parsed.error) return parsed.error;
+      preParsedReBody = parsed.body;
+      const conflictCheck = verifyNoConflictingStoreParams(url, preParsedReBody, hostCtx);
+      if (!conflictCheck.ok) return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
+      const expCheck = verifyExpectedStoreId(request, preParsedReBody, hostCtx);
+      if (!expCheck.ok) return errorResponse(expCheck.status, expCheck.code, expCheck.error);
     }
 
     const projectKey = published.slug || slug;
@@ -7171,8 +7259,12 @@ async function handleRealEstateApi(request, env, url) {
       );
     }
 
-    const { body, error } = await readJsonBody(request);
-    if (error) return error;
+    let body = preParsedReBody;
+    if (!body) {
+      const parsed = await readJsonBody(request);
+      if (parsed.error) return parsed.error;
+      body = parsed.body;
+    }
     const name = trimMax(body.name, 120);
     const phone = trimMax(body.phone, 30);
     const digits = phone.replace(/\D/g, "");
@@ -7239,9 +7331,18 @@ async function handleRealEstateApi(request, env, url) {
     const now = new Date().toISOString();
     const leadId = crypto.randomUUID();
     const bookingId = isBooking ? crypto.randomUUID() : null;
-    const statements = [env.DB.prepare(
-      "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    ).bind(leadId, store, published.slug, name, phone, email, interest, source, note, now)];
+    const guardStatement = isTenantHost ? buildHostMappingGuardStatement(env.DB, hostCtx) : null;
+    const statements = [
+      ...(guardStatement ? [guardStatement] : []),
+      isTenantHost
+        ? env.DB.prepare(
+            "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) " +
+            "SELECT ?, ?, p.slug, ?, ?, ?, ?, ?, ?, ? FROM re_projects p WHERE p.project_id = ? AND p.store_id = ? AND p.published_json IS NOT NULL"
+          ).bind(leadId, store, name, phone, email, interest, source, note, now, published.project_id, store)
+        : env.DB.prepare(
+            "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          ).bind(leadId, store, published.slug, name, phone, email, interest, source, note, now),
+    ];
     if (isBooking) {
       statements.push(env.DB.prepare(
         "INSERT INTO bookings (id, deal_id, tenant_id, project_id, scheduled_at, location, status, note, created_at, updated_at) " +
@@ -7251,10 +7352,18 @@ async function handleRealEstateApi(request, env, url) {
     const assignment = await preparePublicDealAssignment(env.DB, store, leadId, now, matchedRef);
     statements.push(...assignment.statements);
     const responseMeta = {assignedUserId: assignment.assignedTo, referralAgent: matchedRef};
-    const committed = await commitIdempotency(env.DB, idem.context, {
-      type: isBooking ? "booking" : "lead", id: bookingId || leadId, dealId: leadId,
-      meta: {assignedUserId: assignment.assignedTo, referralAgentId: matchedRef?.id ?? null}
-    }, statements);
+    let committed;
+    try {
+      committed = await commitIdempotency(env.DB, idem.context, {
+        type: isBooking ? "booking" : "lead", id: bookingId || leadId, dealId: leadId,
+        meta: {assignedUserId: assignment.assignedTo, referralAgentId: matchedRef?.id ?? null}
+      }, statements);
+    } catch (err) {
+      if (isHostMappingGuardError(err)) {
+        return errorResponse(409, "HOST_MAPPING_CHANGED", "Địa chỉ dự án vừa thay đổi hoặc ngừng xuất bản. Vui lòng tải lại trang.");
+      }
+      throw err;
+    }
     if (!committed.created) return replayPublicWrite(env.DB, committed);
     return jsonResponse(201, isBooking ? {
       ok: true, dealId: leadId, bookingId, scheduledAt: scheduled, location, status: "BOOKED", ...responseMeta
@@ -7591,8 +7700,49 @@ async function renderRealEstateHtml(env, url, site, customDomain = null) {
   return new Response(html, { headers });
 }
 
-async function handleRealEstateSite(request, env, url) {
+async function handleRealEstateSite(request, env, url, hostCtx = null) {
   if (!env?.DB || !env.ASSETS || (request.method !== "GET" && request.method !== "HEAD")) return null;
+
+  if (hostCtx && hostCtx.kind === "tenant_host") {
+    if (hostCtx.targetKind === "shop") {
+      return null;
+    }
+    if (hostCtx.targetKind === "studio") {
+      if (url.pathname === "/" || url.pathname === "") {
+        return await handlePublishedStudioPage(request, env, "/sites/" + hostCtx.tenantId + "/home");
+      }
+      const pageSlug = url.pathname.slice(1).replace(/\/$/, "");
+      if (pageLabels.has(pageSlug)) {
+        return await handlePublishedStudioPage(request, env, "/sites/" + hostCtx.tenantId + "/" + pageSlug);
+      }
+      return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+    }
+    if (hostCtx.targetKind === "re_project") {
+      if (url.pathname === "/" || url.pathname === "") {
+        const proj = await env.DB.prepare(
+          "SELECT store_id, project_id, site_id, slug FROM re_projects WHERE site_id = ? AND store_id = ? AND published_json IS NOT NULL LIMIT 1"
+        ).bind(hostCtx.siteId, hostCtx.tenantId).first();
+        if (!proj) return errorResponse(404, "PROJECT_NOT_FOUND", "Dự án chưa xuất bản.");
+        return renderRealEstateHtml(env, url, proj, hostCtx.domain);
+      }
+      const slug = url.pathname.slice(1).replace(/\/$/, "");
+      if (!RE_SLUG.test(slug) || slug.length > 80 || RESERVED_RE_SLUGS.has(slug)) {
+        return errorResponse(404, "PROJECT_NOT_FOUND", "Không tìm thấy dự án.");
+      }
+      const site = await env.DB.prepare(
+        "SELECT p.store_id, p.project_id, p.site_id, p.slug FROM (" +
+        "SELECT site_id FROM staging_site_routes WHERE slug = ? AND site_id = ? UNION ALL " +
+        "SELECT site_id FROM site_slug_redirects WHERE old_slug = ? AND site_id = ?" +
+        ") route JOIN re_projects p ON p.site_id = route.site_id WHERE p.store_id = ? AND p.published_json IS NOT NULL LIMIT 1"
+      ).bind(slug, hostCtx.siteId, slug, hostCtx.siteId, hostCtx.tenantId).first();
+      if (!site) return errorResponse(404, "PROJECT_NOT_FOUND", "Không tìm thấy dự án trên tên miền này.");
+      if (slug !== site.slug) return new Response(null, {
+        status: 302, headers: { ...baseSecurityHeaders(), Location: "/" + site.slug + url.search, "Cache-Control": "no-store" }
+      });
+      return renderRealEstateHtml(env, url, site, hostCtx.domain);
+    }
+    return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+  }
 
   const trustedHost = resolveTrustedHost(request, env, url);
   const normalizedHost = normalizeCustomDomain(trustedHost);
@@ -7819,15 +7969,23 @@ function decorateDeal(row, slaMinutes = 15) {
   };
 }
 
-async function loadPublicQuoteView(db, token) {
+async function loadPublicQuoteView(db, token, scope = null) {
   if (!PUBLIC_QUOTE_TOKEN_RE.test(token)) return null;
-  const row = await db.prepare(
-    "SELECT q.version, q.unit_code, q.price_vnd, q.discount_note, q.payment_plan, q.loan_summary, q.status, q.created_at, " +
-    "d.customer_name, p.slug, p.published_at, p.published_json, p.draft_json " +
-    "FROM quotes q JOIN deals d ON d.id = q.deal_id AND d.tenant_id = q.tenant_id " +
-    "JOIN re_projects p ON p.project_id = d.project_id AND p.store_id = d.tenant_id " +
-    "WHERE q.public_token = ? LIMIT 1"
-  ).bind(token).first();
+  const row = scope
+    ? await db.prepare(
+        "SELECT q.version, q.unit_code, q.price_vnd, q.discount_note, q.payment_plan, q.loan_summary, q.status, q.created_at, " +
+        "d.customer_name, p.slug, p.published_at, p.published_json, p.draft_json " +
+        "FROM quotes q JOIN deals d ON d.id = q.deal_id AND d.tenant_id = q.tenant_id " +
+        "JOIN re_projects p ON p.project_id = d.project_id AND p.store_id = d.tenant_id " +
+        "WHERE q.public_token = ? AND d.tenant_id = ? AND p.project_id = ? LIMIT 1"
+      ).bind(token, scope.tenantId, scope.projectId).first()
+    : await db.prepare(
+        "SELECT q.version, q.unit_code, q.price_vnd, q.discount_note, q.payment_plan, q.loan_summary, q.status, q.created_at, " +
+        "d.customer_name, p.slug, p.published_at, p.published_json, p.draft_json " +
+        "FROM quotes q JOIN deals d ON d.id = q.deal_id AND d.tenant_id = q.tenant_id " +
+        "JOIN re_projects p ON p.project_id = d.project_id AND p.store_id = d.tenant_id " +
+        "WHERE q.public_token = ? LIMIT 1"
+      ).bind(token).first();
   if (!row) return null;
   let proj = {};
   try {
@@ -7866,24 +8024,37 @@ async function loadPublicQuoteView(db, token) {
   };
 }
 
-async function handlePublicQuoteApi(request, env, url) {
+async function handlePublicQuoteApi(request, env, url, hostCtx = null) {
   if (!env?.DB) return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu.");
   if (request.method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
   const m = /^\/api\/public\/quotes\/([^/]+)$/.exec(url.pathname);
   if (!m) return errorResponse(404, "QUOTE_NOT_FOUND", "Không tìm thấy báo giá.");
-  const view = await loadPublicQuoteView(env.DB, m[1]);
+  let scope = null;
+  if (hostCtx && hostCtx.kind === "tenant_host") {
+    if (hostCtx.targetKind !== "re_project") {
+      return errorResponse(404, "QUOTE_NOT_FOUND", "Liên kết báo giá không thuộc tên miền này.");
+    }
+    scope = { tenantId: hostCtx.tenantId, projectId: hostCtx.projectId };
+  }
+  const view = await loadPublicQuoteView(env.DB, m[1], scope);
   if (!view) return errorResponse(404, "QUOTE_NOT_FOUND", "Liên kết báo giá không tồn tại hoặc không hợp lệ.");
   return jsonResponse(200, { ok: true, ...view });
 }
 
-async function handlePublicQuotePage(request, env, url) {
+async function handlePublicQuotePage(request, env, url, hostCtx = null) {
   if (!env?.DB) return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu.");
   if (request.method !== "GET" && request.method !== "HEAD") {
     return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
   }
   const m = /^\/quote\/([^/]+)\/?$/.exec(url.pathname);
   const headers = applyCspHeader({ ...baseSecurityHeaders(), "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }, env, "public");
-  const view = m ? await loadPublicQuoteView(env.DB, m[1]) : null;
+  let scope = null;
+  let blockedByHost = false;
+  if (hostCtx && hostCtx.kind === "tenant_host") {
+    if (hostCtx.targetKind !== "re_project") blockedByHost = true;
+    else scope = { tenantId: hostCtx.tenantId, projectId: hostCtx.projectId };
+  }
+  const view = !blockedByHost && m ? await loadPublicQuoteView(env.DB, m[1], scope) : null;
   if (!view) {
     const notFoundHtml = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Không tìm thấy báo giá | Bestsell</title><style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;padding:24px}.box{max-width:520px;margin:40px auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px}</style></head><body><main class="box"><h1>Không tìm thấy báo giá</h1><p>Liên kết báo giá không hợp lệ hoặc đã bị gỡ.</p></main></body></html>`;
     return new Response(request.method === "HEAD" ? null : notFoundHtml, { status: 404, headers });
@@ -8670,7 +8841,7 @@ function sanitizeShopContentPayload(raw) {
   return { ok: true, content: out };
 }
 
-async function handleShopContentApi(request, env, url) {
+async function handleShopContentApi(request, env, url, hostCtx = null) {
   if (!env?.DB) return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu.");
   await ensureShopContentTable(env.DB);
   const path = url.pathname;
@@ -8682,6 +8853,11 @@ async function handleShopContentApi(request, env, url) {
       return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
     }
     const siteSlug = pubMatch[1];
+    if (hostCtx && hostCtx.kind === "tenant_host") {
+      if (hostCtx.targetKind !== "shop" || siteSlug !== hostCtx.tenantId) {
+        return errorResponse(404, "NOT_FOUND", "Nội dung không thuộc cửa hàng này.");
+      }
+    }
     if (!SHOP_SLUG_RE.test(siteSlug)) {
       return errorResponse(400, "INVALID_SITE_SLUG", "Mã trang shop không hợp lệ.");
     }
@@ -8790,22 +8966,27 @@ async function handleShopContentApi(request, env, url) {
   return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
 }
 
-async function handlePublicMedia(request, env, url) {
+async function handlePublicMedia(request, env, url, hostCtx = null) {
   if (!env?.DB) return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu.");
   if (request.method !== "GET" && request.method !== "HEAD") {
     return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
   }
   const m = /^\/api\/public\/media\/([a-f0-9]{32})$/.exec(url.pathname);
   if (!m) return errorResponse(404, "MEDIA_NOT_FOUND", "Không tìm thấy tệp ảnh.");
-  const row = await env.DB.prepare(
-    "SELECT mime_type, data_base64 FROM media_assets WHERE id = ? LIMIT 1"
-  ).bind(m[1]).first();
+  const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
+  const row = isTenantHost
+    ? await env.DB.prepare(
+        "SELECT mime_type, data_base64 FROM media_assets WHERE id = ? AND tenant_id = ? LIMIT 1"
+      ).bind(m[1], hostCtx.tenantId).first()
+    : await env.DB.prepare(
+        "SELECT mime_type, data_base64 FROM media_assets WHERE id = ? LIMIT 1"
+      ).bind(m[1]).first();
   if (!row) return errorResponse(404, "MEDIA_NOT_FOUND", "Không tìm thấy tệp ảnh.");
   const headers = {
     ...baseSecurityHeaders(),
     "Content-Type": row.mime_type,
     "Content-Disposition": "inline",
-    "Cache-Control": "public, max-age=31536000, immutable",
+    "Cache-Control": isTenantHost ? "public, max-age=300" : "public, max-age=31536000, immutable",
   };
   if (request.method === "HEAD") return new Response(null, { status: 200, headers });
   const bin = atob(row.data_base64);
@@ -9296,7 +9477,7 @@ async function markStaleGlpLocales(db, pageId, storeId, newHashes, now) {
   return affected;
 }
 
-async function handleGlpApi(request, env, url) {
+async function handleGlpApi(request, env, url, hostCtx = null) {
   if (!env?.DB) return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu D1.");
   if (String(env?.ENABLE_GLP_P1 ?? "1").trim() === "0") {
     return errorResponse(503, "GLP_FEATURE_DISABLED", "Phân hệ GLP P1 đang tạm tắt theo cấu hình an toàn (ENABLE_GLP_P1=0).");
@@ -9310,6 +9491,9 @@ async function handleGlpApi(request, env, url) {
   if (pubMatch) {
     if (method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "Chỉ hỗ trợ GET.");
     const [, store, slug] = pubMatch;
+    if (hostCtx && hostCtx.kind === "tenant_host" && store !== hostCtx.tenantId) {
+      return errorResponse(404, "GLP_PAGE_NOT_PUBLISHED", "Trang không thuộc cửa hàng này.");
+    }
     const page = await env.DB.prepare(
       "SELECT id, store_id, slug, title, published_json, published_base_locale, published_theme_id, published_at " +
       "FROM glp_pages WHERE store_id = ? AND slug = ? AND published_json IS NOT NULL AND published_at IS NOT NULL LIMIT 1"
@@ -9786,6 +9970,39 @@ export default {
     };
     try {
       const url = new URL(request.url);
+      const hostCtx = await classifyRequestHost(request, env, url, {
+        resolveTrustedHost,
+        isSystemSubdomain,
+        normalizeCustomDomain,
+      });
+      if (hostCtx.kind === "unassigned") {
+        return errorResponse(404, "HOST_NOT_FOUND", "Không tìm thấy cửa hàng hoặc tên miền chưa được cấp.");
+      }
+      if (hostCtx.kind === "db_error") {
+        return errorResponse(503, "DOMAIN_REGISTRY_UNAVAILABLE", "Hệ thống định tuyến tên miền tạm thời gián đoạn.");
+      }
+      if (hostCtx.kind === "tenant_host") {
+        const policy = checkTenantHostRoutePolicy(url.pathname, request.method, hostCtx, pageLabels);
+        if (!policy.allowed) {
+          return errorResponse(policy.status, policy.code, policy.error);
+        }
+        if (policy.directStatic) {
+          if (url.pathname.startsWith("/assets/") && env.ASSETS) {
+            const mapped = new URL("/saas-ui" + url.pathname + url.search, url.origin);
+            return await handleStatic(new Request(mapped, request), env, mapped);
+          }
+          return await handleStatic(request, env, url);
+        }
+        if (hostCtx.targetKind === "shop" && (url.pathname === "/" || url.pathname === "" || url.pathname === "/saas-ui/shop.html")) {
+          const conflictCheck = verifyNoConflictingStoreParams(url, null, hostCtx);
+          if (!conflictCheck.ok) {
+            return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
+          }
+          if (url.pathname === "/" || url.pathname === "") {
+            return Response.redirect(new URL("/saas-ui/shop.html", url.origin), 302);
+          }
+        }
+      }
       if (url.pathname === "/robots.txt") {
         return handleRobotsTxt(request, env, url);
       }
@@ -9810,25 +10027,25 @@ export default {
         return attachApiCsp(url, await handleTenantPaymentSettings(request, env, url));
       }
       if (url.pathname.startsWith("/api/tenant/") || url.pathname === "/api/public/catalog" || url.pathname.startsWith("/api/public/b2b-quotes")) {
-        return attachApiCsp(url, await handleCommerceCatalogApi(request, env, url, getAuthenticatedSession, expiredPlanWriteError));
+        return attachApiCsp(url, await handleCommerceCatalogApi(request, env, url, getAuthenticatedSession, expiredPlanWriteError, hostCtx));
       }
       if (url.pathname === "/api/glp/pages" || url.pathname.startsWith("/api/glp/") || url.pathname.startsWith("/api/public/glp/")) {
-        return attachApiCsp(url, await handleGlpApi(request, env, url));
+        return attachApiCsp(url, await handleGlpApi(request, env, url, hostCtx));
       }
       if (url.pathname.startsWith("/api/public/shop-content/") || url.pathname.startsWith("/api/shop-content/")) {
-        return attachApiCsp(url, await handleShopContentApi(request, env, url));
+        return attachApiCsp(url, await handleShopContentApi(request, env, url, hostCtx));
       }
       if (url.pathname.startsWith("/api/public/media/")) {
-        return attachApiCsp(url, await handlePublicMedia(request, env, url));
+        return attachApiCsp(url, await handlePublicMedia(request, env, url, hostCtx));
       }
       if (url.pathname === "/api/media" || url.pathname.startsWith("/api/media/")) {
         return attachApiCsp(url, await handleMediaApi(request, env, url));
       }
       if (url.pathname.startsWith("/api/public/quotes/")) {
-        return attachApiCsp(url, await handlePublicQuoteApi(request, env, url));
+        return attachApiCsp(url, await handlePublicQuoteApi(request, env, url, hostCtx));
       }
       if (url.pathname.startsWith("/quote/")) {
-        return await handlePublicQuotePage(request, env, url);
+        return await handlePublicQuotePage(request, env, url, hostCtx);
       }
       if (url.pathname === "/api/deals" || url.pathname.startsWith("/api/deals/") ||
           url.pathname === "/api/bookings" || url.pathname.startsWith("/api/bookings/") ||
@@ -9839,7 +10056,7 @@ export default {
       if (url.pathname === "/api/re-team" || url.pathname === "/api/re-projects" || url.pathname === "/api/re-leads" ||
           url.pathname === "/api/public/re-directory" ||
           url.pathname.startsWith("/api/re-projects/") || url.pathname.startsWith("/api/public/re-projects/")) {
-        return attachApiCsp(url, await handleRealEstateApi(request, env, url));
+        return attachApiCsp(url, await handleRealEstateApi(request, env, url, hostCtx));
       }
       if ((url.pathname === "/bds" || url.pathname === "/bds/" || url.pathname === "/bds/en" || url.pathname === "/bds/en/") && env.ASSETS) {
         if (request.method !== "GET" && request.method !== "HEAD") {
@@ -9868,6 +10085,12 @@ export default {
           return handlePublishedStudioPage(request, env, url.pathname);
         }
         const [, store, page] = match;
+        if (hostCtx.kind === "tenant_host") {
+          if (hostCtx.targetKind !== "studio" || store !== hostCtx.tenantId) {
+            return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang trên tên miền này.");
+          }
+          return handlePublishedStudioPage(request, env, "/sites/" + hostCtx.tenantId + "/" + (page || "home"));
+        }
         const studioPath = "/sites/" + store + "/" + (page || "home");
         const studio = page ? await handlePublishedStudioPage(request, env, studioPath) : null;
         if (studio && studio.status !== 404) return studio;
@@ -9876,13 +10099,13 @@ export default {
         return studio || handlePublishedStudioPage(request, env, studioPath);
       }
       if (url.pathname.startsWith("/api/")) {
-        return attachApiCsp(url, await handleApi(request, env, url));
+        return attachApiCsp(url, await handleApi(request, env, url, hostCtx));
       }
       if (url.pathname.startsWith("/assets/") && env.ASSETS) {
         return await handleStatic(new Request(new URL("/saas-ui" + url.pathname + url.search, url.origin), request), env,
           new URL("/saas-ui" + url.pathname + url.search, url.origin));
       }
-      return await handleRealEstateSite(request, env, url) || await handleStatic(request, env, url);
+      return await handleRealEstateSite(request, env, url, hostCtx) || await handleStatic(request, env, url);
     } catch (err) {
       return errorResponse(
         500,

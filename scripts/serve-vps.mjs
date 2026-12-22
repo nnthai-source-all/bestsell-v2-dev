@@ -226,9 +226,21 @@ const baseEnv = {
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || '',
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || '',
   GOOGLE_OAUTH_REDIRECT_URI: process.env.GOOGLE_OAUTH_REDIRECT_URI || '',
+  BESTSELL_ALLOW_LOCAL_TEST_HOSTS: process.env.BESTSELL_ALLOW_LOCAL_TEST_HOSTS || '',
 };
 
-const SAFE_HOST_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::\d{1,5})?$/;
+const SAFE_HOST_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::(\d{1,5}))?$/;
+
+function isValidHttpHostHeader(rawHost) {
+  const m = SAFE_HOST_RE.exec(rawHost);
+  if (!m) return false;
+  if (m[1] !== undefined) {
+    if (m[1].length > 1 && m[1].startsWith('0')) return false;
+    const port = Number(m[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
+  return true;
+}
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -253,7 +265,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     const rawHost = String(req.headers.host || '').trim().toLowerCase();
-    const safeHost = SAFE_HOST_RE.test(rawHost) ? rawHost : `${HOST}:${PORT}`;
+    if (!rawHost || !isValidHttpHostHeader(rawHost)) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, code: 'INVALID_HOST', error: 'Invalid or missing Host header.' }));
+      return;
+    }
+    const safeHost = rawHost;
     const rawProto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim().toLowerCase();
     const proto = rawProto === 'https' ? 'https' : 'http';
     const url = `${proto}://${safeHost}${req.url || '/'}`;
@@ -271,6 +288,7 @@ const server = http.createServer(async (req, res) => {
 
     const reqEnv = {
       ...baseEnv,
+      __LOCAL_PEER_IS_LOOPBACK: isLoopbackProxy,
       __LOCAL_TEST_CLIENT_IP_RESOLVER: () => clientIp,
     };
 

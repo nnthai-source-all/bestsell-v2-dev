@@ -915,9 +915,11 @@
                 try {
                     const isBooking = Boolean(visitAtRaw);
                     const endpoint = serverProjectPath + (isBooking ? '/bookings' : '/leads');
+                    const storeMatch = /^\/api\/public\/re-projects\/([^/]+)\//.exec(serverProjectPath);
+                    const expectedStoreId = storeMatch ? decodeURIComponent(storeMatch[1]) : '';
                     const reqBody = isBooking
-                        ? { ...payload, scheduled_at: new Date(visitAtRaw).toISOString(), source: 'Đặt lịch nhà mẫu Public' }
-                        : payload;
+                        ? { ...payload, ...(expectedStoreId ? { expectedStoreId } : {}), scheduled_at: new Date(visitAtRaw).toISOString(), source: 'Đặt lịch nhà mẫu Public' }
+                        : { ...payload, ...(expectedStoreId ? { expectedStoreId } : {}) };
                     const response = await window.BestSellPublicWrite.post(endpoint, reqBody, 'lead-' + origin);
                     const data = await response.json().catch(() => ({}));
                     if (!response.ok) throw new Error(data.error || 'Chưa gửi được yêu cầu.');
