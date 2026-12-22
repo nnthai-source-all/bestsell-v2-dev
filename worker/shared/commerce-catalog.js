@@ -944,7 +944,7 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
       }
       storeId = hostCtx.tenantId;
     } else {
-      storeId = (preParsedQuoteBody.storeId || url.searchParams.get("storeId") || "").trim().toLowerCase();
+      storeId = (url.searchParams.get("storeId") || "").trim().toLowerCase();
       if (!storeId) {
         const host = request.headers.get("host") || "";
         const hostParts = host.split('.');
