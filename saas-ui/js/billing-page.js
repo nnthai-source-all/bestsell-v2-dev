@@ -44,6 +44,7 @@
         pollFailures: 0,
         notice: null,            // null | 'poll_error' | 'verify_error' | 'poll_stopped' | 'not_found'
         reportUnknown: false,
+        reportUnknownAtSeq: null,
         collapsed: false,
     };
 
@@ -62,14 +63,6 @@
         rows: [],
         loaded: false,
         error: false,
-    };
-
-    const testFaults = {
-        disableEpochGate: false,
-        disableRankGate: false,
-        disableDiffIdGate: false,
-        disablePollTokenCheck: false,
-        disableApprovedAtSeqCheck: false,
     };
 
     function esc(v) {
@@ -154,12 +147,13 @@
         view.pollFailures = 0;
         view.notice = null;
         view.reportUnknown = false;
+        view.reportUnknownAtSeq = null;
     }
 
     function setView(patch) {
         if (!patch || typeof patch !== 'object') return;
         const viewKeys = [
-            'write', 'poll', 'pollFailures', 'notice', 'reportUnknown',
+            'write', 'poll', 'pollFailures', 'notice', 'reportUnknown', 'reportUnknownAtSeq',
             'collapsed', 'createUnknown', 'createdInSession',
         ];
         for (const k of viewKeys) {
@@ -195,11 +189,9 @@
         // Row 1: null invoice -> ignore
         if (!invoice || !invoice.id) return { applied: false };
 
-        // Row 2: read source with mismatched epoch -> ignore
-        if ((source === 'status' || source === 'overview') && !testFaults.disableEpochGate) {
-            if (!ticket || ticket.epoch !== view.epoch) {
-                return { applied: false };
-            }
+        // Row 2: read source with mismatched epoch -> ignore /* @GATE_EPOCH */
+        if ((source === 'status' || source === 'overview') && (!ticket || ticket.epoch !== view.epoch)) {
+            return { applied: false };
         }
 
         // Row 3a: create -> always place, createdInSession = true, createUnknown = false
@@ -222,21 +214,21 @@
                 scrollCardIntoView();
                 return { applied: true };
             }
-            // Same id: clear createUnknown? Wait: 24 §2.2 says same id goes through rows 7-10 like a read.
         }
 
         // Row 4: empty card + overview + !createdInSession + !createUnknown + view.write === null (24 §2.1)
         if (view.invoice === null && source === 'overview' && !view.createdInSession && !view.createUnknown && view.write === null) {
             placeInvoice(invoice);
             commitRender();
+            if (view.phase === 'done') loadInvoicesHistory();
             return { applied: true };
         }
 
         // Row 5: empty card (other sources or createdInSession/createUnknown/write busy) -> ignore
         if (view.invoice === null) return { applied: false };
 
-        // Row 6: different id -> ignore
-        if (!testFaults.disableDiffIdGate && invoice.id !== view.invoice.id) {
+        // Row 6: different id -> ignore /* @GATE_DIFF_ID */
+        if (invoice.id !== view.invoice.id) {
             return { applied: false };
         }
 
@@ -248,15 +240,13 @@
         const curRank = statusRank(view.invoice.status);
         const newRank = statusRank(invoice.status);
 
-        // Row 8: rank downgrade -> ignore
-        if (!testFaults.disableRankGate && newRank < curRank) {
+        // Row 8: rank downgrade -> ignore /* @GATE_RANK */
+        if (newRank < curRank) {
             return { applied: false };
         }
 
-        // Row 9: same id, same status -> accept without bumping epoch
+        // Row 9: same id, same status -> accept without changing anything (16 §2.4 Row 9, 28 §1.2)
         if (invoice.status === view.invoice.status) {
-            view.reportUnknown = false;
-            commitRender();
             return { applied: true };
         }
 
@@ -268,6 +258,9 @@
         }
         bumpEpoch();
         commitRender();
+        if (view.phase === 'done') {
+            loadInvoicesHistory();
+        }
         return { applied: true };
     }
 
@@ -307,17 +300,14 @@
         // Step 2: Capture epoch at entry
         const epochAtEntry = view.epoch;
 
-        // Step 3: Verification (only place that fires approval success toast)
+        // Step 3: Verification (only place that fires approval success toast) /* @GATE_APPROVED_SEQ */
         let justVerifiedDone = false;
-        if (ok && view.phase === 'verifying') {
-            const seqOk = testFaults.disableApprovedAtSeqCheck || (view.approvedAtSeq !== null && ticket.seq > view.approvedAtSeq);
-            if (seqOk) {
-                view.phase = 'done';
-                bumpEpoch();
-                justVerifiedDone = true;
-                if (window.showToast) {
-                    window.showToast('BestSell đã xác nhận tiền về và kích hoạt quyền lợi thành công!', 'success');
-                }
+        if (ok && view.phase === 'verifying' && view.approvedAtSeq !== null && ticket.seq > view.approvedAtSeq) {
+            view.phase = 'done';
+            bumpEpoch();
+            justVerifiedDone = true;
+            if (window.showToast) {
+                window.showToast('BestSell đã xác nhận tiền về và kích hoạt quyền lợi thành công!', 'success');
             }
         }
 
@@ -425,8 +415,19 @@
             el.style.color = '#64748b';
             el.innerHTML = `<i class="fa-solid ${icon}"></i> ${txt}`;
         };
+        const setFail = (el, txt, icon = 'fa-circle-xmark') => {
+            el.style.background = '#fef2f2';
+            el.style.borderColor = '#fecaca';
+            el.style.color = '#b91c1c';
+            el.innerHTML = `<i class="fa-solid ${icon}"></i> ${txt}`;
+        };
 
-        if (step === 1) {
+        if (step === 'rejected') {
+            setOk(s1, '1. Đã tạo phiếu', 'fa-file-invoice');
+            setWait(s2, '2. Đã dừng đối soát', 'fa-ban');
+            setFail(s3, '3. Phiếu không được duyệt', 'fa-circle-xmark');
+            setWait(s4, '4. Chưa kích hoạt', 'fa-ban');
+        } else if (step === 1) {
             setOk(s1, '1. Đã tạo phiếu', 'fa-file-invoice');
             setProg(s2, '2. Chờ chuyển khoản', 'fa-paper-plane');
             setWait(s3, '3. BestSell xác nhận');
@@ -436,7 +437,12 @@
             setOk(s2, '2. Shop đã báo chuyển', 'fa-circle-check');
             setProg(s3, '3. Đang đối soát MB', 'fa-spinner fa-spin');
             setWait(s4, '4. Quyền lợi kích hoạt');
-        } else if (step >= 3) {
+        } else if (step === 3) {
+            setOk(s1, '1. Đã tạo phiếu', 'fa-file-invoice');
+            setOk(s2, '2. Shop đã chuyển', 'fa-circle-check');
+            setOk(s3, '3. BestSell đã nhận tiền', 'fa-circle-check');
+            setProg(s4, '4. Đang xác minh số dư', 'fa-spinner fa-spin');
+        } else if (step >= 4) {
             setOk(s1, '1. Đã tạo phiếu', 'fa-file-invoice');
             setOk(s2, '2. Shop đã chuyển', 'fa-circle-check');
             setOk(s3, '3. BestSell đã nhận tiền', 'fa-circle-check');
@@ -566,7 +572,6 @@
         const unknownBanner = document.getElementById('billCreateUnknownBanner');
         if (unknownBanner) unknownBanner.hidden = !view.createUnknown;
 
-        // Lock/unlock 4 create buttons
         const createLocked = Boolean(view.write !== null || view.createUnknown);
         const planBtn = document.getElementById('btnCreatePlanInvoice');
         if (planBtn) planBtn.disabled = createLocked;
@@ -585,15 +590,17 @@
 
         card.style.display = 'block';
 
-        // Header title: hide transfer_code when createUnknown (24 §3.1)
+        const isRejected = inv.status === 'rejected';
+        const hidePayDetails = Boolean(view.createUnknown || isRejected);
+
+        // Header title: hide transfer_code when createUnknown (24 §3.1) or rejected (28 §1.1)
         const titleEl = document.getElementById('invHeaderTitle');
         if (titleEl) {
-            titleEl.textContent = view.createUnknown
+            titleEl.textContent = hidePayDetails
                 ? 'Phiếu thanh toán BestSell VietQR'
                 : `Phiếu thanh toán BestSell VietQR: #${inv.transfer_code}`;
         }
 
-        // Toggle collapse button & body
         const toggleBtn = document.getElementById('btnCloseInvoiceCard');
         if (toggleBtn) {
             toggleBtn.innerHTML = view.collapsed
@@ -603,7 +610,6 @@
         const cardBody = document.getElementById('invCardBody');
         if (cardBody) cardBody.hidden = view.collapsed;
 
-        // Hide QR, amount, transfer code & lock both copy buttons when createUnknown (20 §2 + 24 §3.1)
         const qrBox = document.getElementById('invQrBox');
         const qrImg = document.getElementById('invQrImage');
         const amountBox = document.getElementById('invAmountBox');
@@ -613,7 +619,7 @@
         const copyCodeBtn = document.getElementById('btnCopyTransferCode');
         const copyAccBtn = document.getElementById('btnCopyAccountNum');
 
-        if (view.createUnknown) {
+        if (hidePayDetails) {
             if (qrBox) qrBox.hidden = true;
             if (amountBox) amountBox.hidden = true;
             if (codeBox) codeBox.hidden = true;
@@ -639,13 +645,12 @@
         const entEl = document.getElementById('invEntitlementDisplay');
         if (entEl) entEl.textContent = entDesc;
 
-        // Pill, steps & reportPaid button per 16 §2.8 + 24 §3.4
         const pill = document.getElementById('invStatusPill');
         const reportBtn = document.getElementById('btnReportPaid');
         const canReport = inv.status === 'pending' && view.write === null && !view.createUnknown;
 
         if (inv.status === 'approved' && view.phase === 'done') {
-            setStepProgress(4);
+            setStepProgress(wallet.verified ? 4 : 3);
             pill.className = 'pill pill-live';
             pill.innerHTML = wallet.verified
                 ? '<i class="fa-solid fa-circle-check"></i> Đã duyệt &amp; cấp quyền lợi'
@@ -664,8 +669,8 @@
                 reportBtn.className = 'btn btn-secondary';
                 reportBtn.innerHTML = '<i class="fa-solid fa-check"></i> Đang xác minh số dư';
             }
-        } else if (inv.status === 'rejected') {
-            setStepProgress(1);
+        } else if (isRejected) {
+            setStepProgress('rejected');
             pill.className = 'pill pill-warn';
             pill.innerHTML = '<i class="fa-solid fa-circle-xmark"></i> Phiếu không được duyệt';
             if (reportBtn) {
@@ -702,7 +707,6 @@
             }
         }
 
-        // Poll status bar & Retry Poll button (always visible even when collapsed!)
         const pollEl = document.getElementById('invPollingStatus');
         const retryPollBtn = document.getElementById('btnRetryPoll');
         const sec = Math.round(desiredPollIntervalMs() / 1000);
@@ -717,8 +721,8 @@
                 : '<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Tạm dừng tự động kiểm tra</span>';
             showRetryPoll = true;
         } else if (view.phase === 'done') {
-            if (inv.status === 'rejected') {
-                pollHtml = '<span style="color:#b91c1c;"><i class="fa-solid fa-circle-xmark"></i> Phiếu không được duyệt.</span>';
+            if (isRejected) {
+                pollHtml = '<span style="color:#b91c1c;"><i class="fa-solid fa-circle-xmark"></i> Phiếu không được duyệt. Vui lòng liên hệ hỗ trợ hoặc tạo phiếu mới.</span>';
             } else {
                 pollHtml = '<strong style="color:#059669;"><i class="fa-solid fa-check"></i> Khoản tiền đã được Ban quản trị duyệt!</strong>';
             }
@@ -816,7 +820,7 @@
     }
 
     // -------------------------------------------------------------------------
-    // Network Actions (GET / POST)
+    // Network Actions (GET / POST) — all state writes strictly via the 5 writers
     // -------------------------------------------------------------------------
     async function loadBillingOverview() {
         const ticket = { epoch: view.epoch, seq: ++requestSeq };
@@ -843,35 +847,36 @@
         }
 
         const token = {};
-        view.poll = token;
         const ticket = { epoch: view.epoch, seq: ++requestSeq };
         const mode = view.phase;
         const targetId = view.invoice.id;
+        setView({ poll: token });
 
         const res = mode === 'verifying'
             ? await fetchJsonWithTimeout('/api/billing/overview', { method: 'GET', timeoutMs: GET_TIMEOUT_MS })
             : await fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(targetId)}/status`, { method: 'GET', timeoutMs: GET_TIMEOUT_MS });
 
-        // Single synchronous commit point after await (20 §4)
-        if (!testFaults.disablePollTokenCheck && view.poll !== token) {
+        // Single synchronous commit point after await /* @GATE_POLL_TOKEN */
+        if (view.poll !== token) {
             return;
         }
-        view.poll = null;
 
         if (mode === 'verifying') {
             const r = afterOverview(res, ticket);
             if (!r.applied) {
-                commitRender();
+                setView({ poll: null });
                 return;
             }
             if (r.ok) {
-                view.pollFailures = 0;
-                view.notice = null;
+                setView({ poll: null, pollFailures: 0, notice: null });
             } else {
-                view.pollFailures++;
-                view.notice = view.pollFailures >= POLL_STOP_AFTER ? 'poll_stopped' : 'verify_error';
+                const nextFails = view.pollFailures + 1;
+                setView({
+                    poll: null,
+                    pollFailures: nextFails,
+                    notice: nextFails >= POLL_STOP_AFTER ? 'poll_stopped' : 'verify_error',
+                });
             }
-            commitRender();
             return;
         }
 
@@ -879,11 +884,15 @@
         if (res.ok && res.jsonOk && res.data && res.data.ok && res.data.invoice) {
             const r = applyInvoice('status', res.data.invoice, ticket);
             if (r.applied) {
-                view.pollFailures = 0;
-                view.notice = null;
-                view.reportUnknown = false;
+                const patch = { poll: null, pollFailures: 0, notice: null };
+                if (view.reportUnknown && view.reportUnknownAtSeq !== null && ticket.seq > view.reportUnknownAtSeq) {
+                    patch.reportUnknown = false;
+                    patch.reportUnknownAtSeq = null;
+                }
+                setView(patch);
+            } else {
+                setView({ poll: null });
             }
-            commitRender();
             if (view.phase === 'verifying') {
                 runTick();
             }
@@ -891,14 +900,16 @@
         }
 
         if (res.status === 404) {
-            view.notice = 'not_found';
-            commitRender();
+            setView({ poll: null, notice: 'not_found' });
             return;
         }
 
-        view.pollFailures++;
-        view.notice = view.pollFailures >= POLL_STOP_AFTER ? 'poll_stopped' : 'poll_error';
-        commitRender();
+        const nextFails = view.pollFailures + 1;
+        setView({
+            poll: null,
+            pollFailures: nextFails,
+            notice: nextFails >= POLL_STOP_AFTER ? 'poll_stopped' : 'poll_error',
+        });
     }
 
     async function createInvoice(payload) {
@@ -906,32 +917,38 @@
         const token = {};
         setView({ write: token });
 
-        const res = await fetchJsonWithTimeout('/api/billing/invoices/create', {
-            method: 'POST',
-            body: payload,
-            timeoutMs: POST_TIMEOUT_MS,
-        });
+        let unknownOutcome = false;
+        try {
+            const res = await fetchJsonWithTimeout('/api/billing/invoices/create', {
+                method: 'POST',
+                body: payload,
+                timeoutMs: POST_TIMEOUT_MS,
+            });
 
-        const certainCreated = res.status === 201 && res.jsonOk && res.data && res.data.ok && res.data.invoice && res.data.invoice.id;
-        const certainNotCreated = res.status >= 400 && res.status < 500 && res.jsonOk && res.data && Boolean(res.data.code);
+            const certainCreated = res.status === 201 && res.jsonOk && res.data && res.data.ok && res.data.invoice && res.data.invoice.id;
+            const certainNotCreated = res.status >= 400 && res.status < 500 && res.jsonOk && res.data && Boolean(res.data.code);
 
-        if (certainCreated) {
-            applyInvoice('create', res.data.invoice, null);
-            if (window.showToast) window.showToast('Đã tạo phiếu thanh toán VietQR. Quý khách vui lòng quét mã MB.');
-        } else if (certainNotCreated) {
-            const msg = res.data.message || res.data.error || ('HTTP ' + res.status);
-            if (window.showToast) window.showToast(msg, 'error');
-            else alert(msg);
-        } else {
-            // 24 §2.3: set createUnknown and createdInSession BEFORE releasing view.write
-            view.createUnknown = true;
-            view.createdInSession = true;
+            if (certainCreated) {
+                applyInvoice('create', res.data.invoice, null);
+                if (window.showToast) window.showToast('Đã tạo phiếu thanh toán VietQR. Quý khách vui lòng quét mã MB.');
+            } else if (certainNotCreated) {
+                const msg = res.data.message || res.data.error || ('HTTP ' + res.status);
+                if (window.showToast) window.showToast(msg, 'error');
+                else alert(msg);
+            } else {
+                unknownOutcome = true;
+            }
+        } finally {
+            const patch = {};
+            if (unknownOutcome) {
+                patch.createUnknown = true;
+                patch.createdInSession = true;
+            }
+            if (view.write === token) patch.write = null;
+            if (Object.keys(patch).length > 0) setView(patch);
+            loadInvoicesHistory();
+            runTick();
         }
-
-        if (view.write === token) view.write = null;
-        commitRender();
-        loadInvoicesHistory();
-        runTick();
     }
 
     async function reportPaid() {
@@ -940,55 +957,64 @@
         const targetId = view.invoice.id;
         setView({ write: token });
 
-        const res = await fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(targetId)}/report-paid`, {
-            method: 'POST',
-            timeoutMs: POST_TIMEOUT_MS,
-        });
+        let unknownReport = false;
+        try {
+            const res = await fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(targetId)}/report-paid`, {
+                method: 'POST',
+                timeoutMs: POST_TIMEOUT_MS,
+            });
 
-        if (res.ok && res.jsonOk && res.data && res.data.ok && res.data.invoice) {
-            const r = applyInvoice('report', res.data.invoice, null);
-            if (r.applied && view.invoice?.id === targetId && view.invoice?.status === 'customer_reported') {
-                if (window.showToast) window.showToast('Đã gửi thông báo. Ban quản trị BestSell sẽ đối soát tiền về tài khoản MB.');
+            if (res.ok && res.jsonOk && res.data && res.data.ok && res.data.invoice) {
+                const r = applyInvoice('report', res.data.invoice, null);
+                if (r.applied && view.invoice?.id === targetId && view.invoice?.status === 'customer_reported') {
+                    if (window.showToast) window.showToast('Đã gửi thông báo. Ban quản trị BestSell sẽ đối soát tiền về tài khoản MB.');
+                }
+            } else if (res.status > 0 && res.jsonOk && res.data) {
+                const msg = res.data.message || res.data.error || ('HTTP ' + res.status);
+                if (window.showToast) window.showToast(msg, 'error');
+                else alert(msg);
+            } else {
+                unknownReport = true;
             }
-        } else if (res.status > 0 && res.jsonOk && res.data) {
-            const msg = res.data.message || res.data.error || ('HTTP ' + res.status);
-            if (window.showToast) window.showToast(msg, 'error');
-            else alert(msg);
-        } else {
-            // 24 §3.3: report timeout/network error -> dedicated message, NOT createUnknown, preserves poll_stopped
-            view.reportUnknown = true;
+        } finally {
+            const patch = {};
+            if (unknownReport) {
+                patch.reportUnknown = true;
+                patch.reportUnknownAtSeq = requestSeq;
+            }
+            if (view.write === token) patch.write = null;
+            if (Object.keys(patch).length > 0) setView(patch);
+            loadInvoicesHistory();
+            runTick();
         }
-
-        if (view.write === token) view.write = null;
-        commitRender();
-        loadInvoicesHistory();
-        runTick();
     }
 
     async function openInvoice(id) {
         if (view.write !== null || !id) return;
         const token = {};
+        const ticket = { epoch: view.epoch, seq: ++requestSeq };
         setView({ write: token });
 
-        const res = await fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(id)}/status`, {
-            method: 'GET',
-            timeoutMs: GET_TIMEOUT_MS,
-        });
+        try {
+            const res = await fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(id)}/status`, {
+                method: 'GET',
+                timeoutMs: GET_TIMEOUT_MS,
+            });
 
-        if (!res.ok || !res.jsonOk || !res.data || !res.data.ok || !res.data.invoice) {
-            if (window.showToast) window.showToast('Không mở được phiếu. Vui lòng thử lại.', 'error');
-        } else if (res.data.invoice.id !== id) {
-            if (window.showToast) window.showToast('Phản hồi không khớp mã phiếu.', 'error');
-        } else if (res.data.invoice.status === 'approved' || res.data.invoice.status === 'rejected') {
-            if (window.showToast) window.showToast('Phiếu này đã hoàn tất', 'info');
-        } else {
-            applyInvoice('open', res.data.invoice, null);
+            if (!res.ok || !res.jsonOk || !res.data || !res.data.ok || !res.data.invoice) {
+                if (window.showToast) window.showToast('Không mở được phiếu. Vui lòng thử lại.', 'error');
+            } else if (res.data.invoice.id !== id) {
+                if (window.showToast) window.showToast('Phản hồi không khớp mã phiếu.', 'error');
+            } else if (res.data.invoice.status === 'approved' || res.data.invoice.status === 'rejected') {
+                if (window.showToast) window.showToast('Phiếu này đã hoàn tất', 'info');
+            } else {
+                applyInvoice('open', res.data.invoice, ticket);
+            }
+        } finally {
+            if (view.write === token) setView({ write: null });
+            loadInvoicesHistory();
+            runTick();
         }
-
-        if (view.write === token) view.write = null;
-        commitRender();
-        loadInvoicesHistory();
-        runTick();
     }
 
     function switchBillTab(tab, btn) {
@@ -1007,42 +1033,6 @@
         }).catch(() => {
             prompt('Sao chép thủ công:', txt);
         });
-    }
-
-    // Simulations for offline demo (unchanged)
-    function simUseCredits(amount, label) {
-        const res = window.BestSellStore.consumeAiCredits(amount, label);
-        if (!res.ok) return window.showToast(res.reason, 'error');
-        render();
-        window.showToast(`Đã trừ ${amount} Cr (Ví gói: ${res.planUsed}, Ví mua thêm: ${res.topupUsed}).`);
-    }
-
-    function simTopup(amount, price) {
-        window.BestSellStore.topupAiCredits(amount, price);
-        render();
-        window.showToast(`Đã mô phỏng nạp +${amount} AI Credits vào Ví Mua Thêm.`);
-    }
-
-    function switchPlanSim(planId) {
-        const map = {
-            starter: { name: 'Starter (Đề xuất)', sites: 1, lps: 10, staff: 2, storage: 5, cr: 500 },
-            pro: { name: 'Pro (Đề xuất)', sites: 3, lps: 50, staff: 10, storage: 50, cr: 2000 },
-            enterprise: { name: 'Enterprise (Hợp đồng)', sites: 99, lps: 500, staff: 100, storage: 200, cr: 10000 }
-        };
-        const cfg = map[planId];
-        if (!cfg) return;
-        window.BestSellStore.update(st => {
-            st.subscription.planId = planId;
-            st.subscription.planName = cfg.name;
-            st.subscription.websitesLimit = cfg.sites;
-            st.subscription.landingLimit = cfg.lps;
-            st.subscription.staffLimit = cfg.staff;
-            st.subscription.storageLimitGb = cfg.storage;
-            st.credits.planAllowance = cfg.cr;
-            st.credits.planRemaining = cfg.cr;
-        });
-        render();
-        window.showToast('Đã mô phỏng chuyển đổi sang ' + cfg.name);
     }
 
     // Initialize UI
@@ -1088,6 +1078,7 @@
     });
 
     document.getElementById('btnRetryPoll')?.addEventListener('click', () => {
+        if (view.notice !== 'poll_stopped') return;
         setView({ pollFailures: 0, notice: null });
         runTick();
     });
@@ -1108,14 +1099,14 @@
     document.getElementById('btnReportPaid')?.addEventListener('click', reportPaid);
 
     document.getElementById('btnCopyTransferCode')?.addEventListener('click', () => {
-        if (view.createUnknown) return;
+        if (view.createUnknown || view.invoice?.status === 'rejected') return;
         if (view.invoice?.transfer_code) {
             copyText(view.invoice.transfer_code, 'Mã chuyển khoản');
         }
     });
 
     document.getElementById('btnCopyAccountNum')?.addEventListener('click', () => {
-        if (view.createUnknown) return;
+        if (view.createUnknown || view.invoice?.status === 'rejected') return;
         copyText('0819005040', 'Số tài khoản MB');
     });
 
@@ -1140,12 +1131,6 @@
             return;
         }
 
-        const u = e.target.closest('[data-bill-use]');
-        if (u) {
-            simUseCredits(Number(u.getAttribute('data-bill-use')), u.getAttribute('data-bill-reason') || '');
-            return;
-        }
-
         const tpReal = e.target.closest('[data-bill-create-topup]');
         if (tpReal) {
             const [credits, amountVnd] = tpReal.getAttribute('data-bill-create-topup').split(':').map(Number);
@@ -1158,22 +1143,10 @@
             return;
         }
 
-        const tpSim = e.target.closest('[data-bill-topup]');
-        if (tpSim) {
-            const [c, v] = tpSim.getAttribute('data-bill-topup').split(':').map(Number);
-            simTopup(c, v);
-            return;
-        }
-
         const tab = e.target.closest('[data-bill-tab]');
         if (tab) {
             switchBillTab(tab.getAttribute('data-bill-tab'), tab);
         }
-    });
-
-    document.addEventListener('change', (e) => {
-        const p = e.target.closest('[data-bill-plan]');
-        if (p) switchPlanSim(p.value);
     });
 
     // Test hook (ONLY activated when test harness sets window.__BILLING_TEST_HOOK__ === true)
@@ -1198,7 +1171,6 @@
             reportPaid,
             loadBillingOverview,
             loadInvoicesHistory,
-            setTestFaults: (patch) => Object.assign(testFaults, patch),
         };
     }
 })();

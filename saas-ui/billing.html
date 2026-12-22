@@ -58,8 +58,14 @@
             font-size: 0.84rem;
             font-weight: 600;
         }
-        .bill-banner-warn[hidden] {
-            display: none;
+        .bill-banner-warn[hidden],
+        .btn[hidden],
+        #invCardBody[hidden],
+        #invQrBox[hidden],
+        #invAmountBox[hidden],
+        #invTransferCodeBox[hidden],
+        #invoicesHistoryNotice[hidden] {
+            display: none !important;
         }
         .bill-banner-actions {
             display: flex;
