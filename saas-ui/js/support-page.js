@@ -17,11 +17,11 @@
                 `
             },
             'guide-domain': {
-                title: '2. Cấu hình Tên miền phụ & Tên miền riêng (Custom Domain)',
-                badge: 'V1 Subdomain chạy thật • Custom SSL đề xuất V2',
+                title: '2. Tên miền phụ và tên miền riêng',
+                badge: 'Tên miền phụ: từ gói Starter • Tên miền riêng: chưa sẵn sàng',
                 body: `
-                    <p style="margin-bottom:10px;">Mỗi website khởi tạo tự động nhận ngay tên miền phụ dạng <span class="mono">tenshop.bestsell.vn</span> (đang hoạt động ở V1 qua <code>.htaccess</code> và <code>includes/tenant.php</code>).</p>
-                    <p class="muted-text">Với tên miền riêng (vd: <span class="mono">shop.congty.vn</span>), kiến trúc V2 sử dụng Cloudflare for SaaS CNAME để tự động cấp phát và gia hạn chứng chỉ SSL/TLS miễn phí.</p>
+                    <p style="margin-bottom:10px;">Từ gói Starter, dự án bất động sản có thể chọn một địa chỉ dạng <span class="mono">tenshop.bestsell.vn</span> khi xuất bản, nếu tên còn trống và được phép dùng. Các website khác dùng đường dẫn mặc định trên bestsell.vn.</p>
+                    <p class="muted-text">Tên miền riêng (ví dụ <span class="mono">shop.congty.vn</span>): tính năng tự xác minh và tự cấp chứng chỉ bảo mật chưa sẵn sàng. Bạn có thể nhập tên miền trong phần quản trị, nhưng tên miền sẽ ở trạng thái chưa xác minh cho tới khi tính năng hoàn tất.</p>
                 `
             },
             'guide-payout': {

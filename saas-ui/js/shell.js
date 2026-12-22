@@ -472,7 +472,7 @@
         notice.className = 'notice-bar';
         notice.style.cssText = 'background:#fff7ed;color:#78350f;display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 18px';
         notice.textContent = trial.expired ? 'Gói dùng thử đã hết hạn. Website công khai vẫn hoạt động.'
-            : 'Gói dùng thử còn ' + trial.daysRemaining + ' ngày. Nâng cấp để mở khóa tên miền riêng và duy trì quyền quản trị.';
+            : 'Gói dùng thử còn ' + trial.daysRemaining + ' ngày. Nâng cấp để tiếp tục quản trị website sau khi hết hạn.';
         const link = document.createElement('a');
         link.href = 'billing.html#gia-han';
         link.textContent = 'Gia hạn ngay';
