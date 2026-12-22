@@ -27,9 +27,45 @@
             align-items: center;
             flex-wrap: wrap;
             gap: 8px;
-            margin-bottom: 14px;
+            margin-bottom: 10px;
             padding-bottom: 10px;
             border-bottom: 1px solid #e2e8f0;
+        }
+        .bill-poll-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 14px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            background: #f1f5f9;
+            font-size: 0.8rem;
+        }
+        .bill-banner-warn {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 12px 14px;
+            margin-bottom: 14px;
+            border-radius: 10px;
+            border-left: 3px solid #d97706;
+            background: #fffbeb;
+            color: #92400e;
+            font-size: 0.84rem;
+            font-weight: 600;
+        }
+        .bill-banner-warn[hidden] {
+            display: none;
+        }
+        .bill-banner-actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
         }
         .bill-invoice-head > div {
             min-width: 0;
@@ -232,6 +268,15 @@
                     </div>
                 </div>
 
+                <!-- CREATE UNKNOWN WARNING BANNER (OUTSIDE INVOICE CARD) -->
+                <div id="billCreateUnknownBanner" class="bill-banner-warn" role="alert" hidden>
+                    <span><i class="fa-solid fa-triangle-exclamation"></i> Chưa rõ phiếu vừa tạo đã được ghi hay chưa. Hãy xem lịch sử phiếu trước khi tạo lại.</span>
+                    <div class="bill-banner-actions">
+                        <button type="button" class="btn btn-secondary btn-xs" id="btnUnknownViewHistory"><i class="fa-solid fa-clock-rotate-left"></i> Xem lịch sử phiếu</button>
+                        <button type="button" class="btn btn-primary btn-xs" id="btnUnknownContinue"><i class="fa-solid fa-check"></i> Tôi đã kiểm tra, tiếp tục</button>
+                    </div>
+                </div>
+
                 <!-- ACTIVE VIETQR INVOICE & RECONCILIATION PROGRESS -->
                 <section id="billInvoiceCard" class="card bill-invoice-card">
                     <div class="bill-invoice-head">
@@ -239,76 +284,86 @@
                             <span class="pill pill-live" id="invStatusPill"><i class="fa-solid fa-clock"></i> Chờ chuyển khoản</span>
                             <h2 class="h3-card" id="invHeaderTitle">Phiếu thanh toán VietQR BestSell</h2>
                         </div>
-                        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseInvoiceCard" title="Thu nhỏ phiếu"><i class="fa-solid fa-xmark"></i> Thu gọn</button>
+                        <button type="button" class="btn btn-ghost btn-xs" id="btnCloseInvoiceCard" title="Thu gọn phiếu"><i class="fa-solid fa-chevron-up"></i> Thu gọn</button>
                     </div>
 
-                    <!-- 4-STEP PROGRESS BAR -->
-                    <div class="bill-steps-wrap">
-                        <div class="bill-steps">
-                            <div id="stepP1" class="bill-step bill-step-done">
-                                <i class="fa-solid fa-file-invoice"></i> 1. Đã tạo phiếu
-                            </div>
-                            <div id="stepP2" class="bill-step bill-step-wait">
-                                <i class="fa-solid fa-paper-plane"></i> 2. Shop báo đã chuyển
-                            </div>
-                            <div id="stepP3" class="bill-step bill-step-wait">
-                                <i class="fa-solid fa-building-columns"></i> 3. BestSell xác nhận
-                            </div>
-                            <div id="stepP4" class="bill-step bill-step-wait">
-                                <i class="fa-solid fa-circle-check"></i> 4. Quyền lợi kích hoạt
-                            </div>
-                        </div>
+                    <div class="bill-poll-bar" id="invPollBar">
+                        <span class="muted-text" id="invPollingStatus"></span>
+                        <button type="button" class="btn btn-secondary btn-xs" id="btnRetryPoll" hidden><i class="fa-solid fa-rotate"></i> Kiểm tra lại</button>
                     </div>
 
-                    <!-- 2-COLUMN VIETQR DETAILS -->
-                    <div class="bill-qr-grid">
-                        <div class="bill-qr-box">
-                            <img id="invQrImage" class="bill-qr-img" src="" alt="VietQR MBBank">
-                            <span class="muted-text" style="font-size:0.74rem;"><i class="fa-solid fa-mobile-screen"></i> Quét bằng mọi app Ngân hàng / Momo</span>
-                        </div>
-                        <div style="min-width:0;">
-                            <div class="bill-info-grid">
-                                <div class="bill-info-item">
-                                    <div class="muted-text" style="font-size:0.75rem;">Số tiền thanh toán:</div>
-                                    <div id="invAmountDisplay" class="bill-amount">— ₫</div>
+                    <div id="invCardBody">
+                        <!-- 4-STEP PROGRESS BAR -->
+                        <div class="bill-steps-wrap">
+                            <div class="bill-steps">
+                                <div id="stepP1" class="bill-step bill-step-done">
+                                    <i class="fa-solid fa-file-invoice"></i> 1. Đã tạo phiếu
                                 </div>
-                                <div class="bill-info-item">
-                                    <div class="muted-text" style="font-size:0.75rem;">Nội dung chuyển khoản (bắt buộc):</div>
-                                    <div class="bill-copy-row">
-                                        <span id="invTransferCodeDisplay" class="mono bill-transfer-code">—</span>
-                                        <button type="button" class="btn btn-ghost btn-xs" id="btnCopyTransferCode" title="Sao chép"><i class="fa-regular fa-copy"></i> Copy</button>
-                                    </div>
+                                <div id="stepP2" class="bill-step bill-step-wait">
+                                    <i class="fa-solid fa-paper-plane"></i> 2. Shop báo đã chuyển
                                 </div>
-                                <div class="bill-info-item">
-                                    <div class="muted-text" style="font-size:0.75rem;">Ngân hàng thụ hưởng:</div>
-                                    <strong style="font-size:0.88rem;">MB (Ngân hàng Quân Đội)</strong>
+                                <div id="stepP3" class="bill-step bill-step-wait">
+                                    <i class="fa-solid fa-building-columns"></i> 3. BestSell xác nhận
                                 </div>
-                                <div class="bill-info-item">
-                                    <div class="muted-text" style="font-size:0.75rem;">Số tài khoản thụ hưởng:</div>
-                                    <div class="bill-copy-row">
-                                        <strong class="mono bill-account-num">0819005040</strong>
-                                        <button type="button" class="btn btn-ghost btn-xs" id="btnCopyAccountNum" title="Sao chép"><i class="fa-regular fa-copy"></i> Copy</button>
-                                    </div>
-                                </div>
-                                <div class="bill-info-item">
-                                    <div class="muted-text" style="font-size:0.75rem;">Chủ tài khoản:</div>
-                                    <strong style="font-size:0.88rem;">LÊ KIM PHƯƠNG</strong>
-                                </div>
-                                <div class="bill-info-item">
-                                    <div class="muted-text" style="font-size:0.75rem;">Quyền lợi sẽ nhận:</div>
-                                    <strong id="invEntitlementDisplay" class="bill-entitlement">—</strong>
+                                <div id="stepP4" class="bill-step bill-step-wait">
+                                    <i class="fa-solid fa-circle-check"></i> 4. Quyền lợi kích hoạt
                                 </div>
                             </div>
+                        </div>
 
-                            <div class="bill-actions-row">
-                                <button type="button" class="btn btn-primary" id="btnReportPaid"><i class="fa-solid fa-paper-plane"></i> Tôi đã chuyển khoản</button>
-                                <span class="muted-text" style="font-size:0.78rem;" id="invPollingStatus"><i class="fa-solid fa-rotate fa-spin"></i> Tự động kiểm tra đối soát mỗi 5s…</span>
+                        <!-- 2-COLUMN VIETQR DETAILS -->
+                        <div class="bill-qr-grid">
+                            <div class="bill-qr-box" id="invQrBox">
+                                <img id="invQrImage" class="bill-qr-img" src="" alt="VietQR MBBank">
+                                <span class="muted-text" style="font-size:0.74rem;"><i class="fa-solid fa-mobile-screen"></i> Quét bằng mọi app Ngân hàng / Momo</span>
+                            </div>
+                            <div style="min-width:0;">
+                                <div class="bill-info-grid">
+                                    <div class="bill-info-item" id="invAmountBox">
+                                        <div class="muted-text" style="font-size:0.75rem;">Số tiền thanh toán:</div>
+                                        <div id="invAmountDisplay" class="bill-amount">— ₫</div>
+                                    </div>
+                                    <div class="bill-info-item" id="invTransferCodeBox">
+                                        <div class="muted-text" style="font-size:0.75rem;">Nội dung chuyển khoản (bắt buộc):</div>
+                                        <div class="bill-copy-row">
+                                            <span id="invTransferCodeDisplay" class="mono bill-transfer-code">—</span>
+                                            <button type="button" class="btn btn-ghost btn-xs" id="btnCopyTransferCode" title="Sao chép"><i class="fa-regular fa-copy"></i> Copy</button>
+                                        </div>
+                                    </div>
+                                    <div class="bill-info-item">
+                                        <div class="muted-text" style="font-size:0.75rem;">Ngân hàng thụ hưởng:</div>
+                                        <strong style="font-size:0.88rem;">MB (Ngân hàng Quân Đội)</strong>
+                                    </div>
+                                    <div class="bill-info-item">
+                                        <div class="muted-text" style="font-size:0.75rem;">Số tài khoản thụ hưởng:</div>
+                                        <div class="bill-copy-row">
+                                            <strong class="mono bill-account-num">0819005040</strong>
+                                            <button type="button" class="btn btn-ghost btn-xs" id="btnCopyAccountNum" title="Sao chép"><i class="fa-regular fa-copy"></i> Copy</button>
+                                        </div>
+                                    </div>
+                                    <div class="bill-info-item">
+                                        <div class="muted-text" style="font-size:0.75rem;">Chủ tài khoản:</div>
+                                        <strong style="font-size:0.88rem;">LÊ KIM PHƯƠNG</strong>
+                                    </div>
+                                    <div class="bill-info-item">
+                                        <div class="muted-text" style="font-size:0.75rem;">Quyền lợi sẽ nhận:</div>
+                                        <strong id="invEntitlementDisplay" class="bill-entitlement">—</strong>
+                                    </div>
+                                </div>
+
+                                <div class="bill-actions-row">
+                                    <button type="button" class="btn btn-primary" id="btnReportPaid"><i class="fa-solid fa-paper-plane"></i> Tôi đã chuyển khoản</button>
+                                </div>
                             </div>
                         </div>
                     </div>
                 </section>
 
                 <!-- Dual AI Credit Wallets (Strictly Separated) -->
+                <div id="billingBalanceErrorBar" class="bill-banner-warn" role="status" hidden>
+                    <span id="billingBalanceError"></span>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnRetryOverview" hidden><i class="fa-solid fa-rotate"></i> Thử lại</button>
+                </div>
                 <div class="grid-2">
                     <!-- Wallet 1: Plan Credits -->
                     <div class="card" style="border-left:4px solid var(--primary-accent);">
@@ -392,6 +447,10 @@
                         </div>
 
                         <div class="tab-panel" id="bill-invoices">
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                                <span id="invoicesHistoryNotice" class="muted-text" style="font-size:0.82rem;" hidden></span>
+                                <button type="button" class="btn btn-ghost btn-xs" id="btnReloadHistory"><i class="fa-solid fa-rotate"></i> Tải lại</button>
+                            </div>
                             <div class="table-wrap">
                                 <table class="data-table">
                                     <thead>
@@ -402,6 +461,7 @@
                                             <th>Số tiền (Tham chiếu)</th>
                                             <th>Phương thức</th>
                                             <th>Trạng thái</th>
+                                            <th>Thao tác</th>
                                         </tr>
                                     </thead>
                                     <tbody id="invoicesTableBody"></tbody>
