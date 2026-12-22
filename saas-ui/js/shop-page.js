@@ -57,7 +57,7 @@
         if (quoteModal) quoteModal.classList.remove('open');
         const cartDrawer = document.getElementById('cartDrawer');
         if (cartDrawer) cartDrawer.classList.remove('open');
-        const btnSubmitOrder = document.getElementById('btnConfirmOrder');
+        const btnSubmitOrder = document.getElementById('btnConfirmFinalOrder');
         if (btnSubmitOrder) btnSubmitOrder.disabled = true;
         const btnSubmitQuote = document.getElementById('btnSubmitQuote');
         if (btnSubmitQuote) btnSubmitQuote.disabled = true;
@@ -1188,7 +1188,7 @@
             }
         }
 
-        if (confirmBtn) confirmBtn.disabled = !(canVietqr || canCod);
+        if (confirmBtn) confirmBtn.disabled = hostMismatchLocked || !(canVietqr || canCod);
         if (noticeEl) {
             if (noticeMessage) {
                 noticeEl.textContent = noticeMessage;

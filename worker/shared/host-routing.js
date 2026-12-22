@@ -14,9 +14,8 @@ export const LEGACY_COMPAT_SHOP_HOSTS = Object.freeze({
 });
 
 // Only explicitly configured system subdomains pass through as system hosts;
-// all other reserved/system subdomains (admin, api, mail, ...) return 404.
-// Note: "app" is kept for compatibility with existing test-auth-v2.mjs:1419.
-export const ALLOWED_SYSTEM_SUBDOMAINS = new Set(["www1", "staging", "app"]);
+// all other reserved/system subdomains (admin, api, app, mail, ...) return 404.
+export const ALLOWED_SYSTEM_SUBDOMAINS = new Set(["www1", "staging"]);
 
 const SINGLE_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const SDVICO_IMAGE_RE = /^\/saas-ui\/demos\/sdvico\/images\/[a-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/i;
@@ -49,6 +48,17 @@ function isCloudflareRequest(request) {
 function allowLocalTestHosts(request, env) {
   if (isCloudflareRequest(request)) return false;
   if (String(env?.BESTSELL_DISALLOW_LOCAL_HOSTS || "").trim() === "1") return false;
+  if (String(env?.BESTSELL_ALLOW_LOCAL_TEST_HOSTS || "").trim() === "1") return true;
+  if (String(env?.BESTSELL_RUNTIME_ENV || "").trim().toLowerCase() === "local") return true;
+  return false;
+}
+
+function allowLoopbackMainHost(request, env) {
+  if (isCloudflareRequest(request)) return false;
+  if (String(env?.BESTSELL_DISALLOW_LOCAL_HOSTS || "").trim() === "1") return false;
+  if (env && Object.prototype.hasOwnProperty.call(env, "__LOCAL_PEER_IS_LOOPBACK")) {
+    return env.__LOCAL_PEER_IS_LOOPBACK === true;
+  }
   return true;
 }
 
@@ -98,16 +108,19 @@ export async function classifyRequestHost(request, env, url, deps) {
   }
 
   const localAllowed = allowLocalTestHosts(request, env);
+  const loopbackAllowed = allowLoopbackMainHost(request, env);
 
-  // 1. Main host (production main domain + non-production local dev/test hosts)
+  // 1. Main host (production main domain; loopback separated from test hosts)
   if (
     host === "bestsell.vn" ||
     host === "www.bestsell.vn" ||
-    (localAllowed && (
+    (loopbackAllowed && (
       host === "localhost" ||
       host === "127.0.0.1" ||
       host === "::1" ||
-      host === "[::1]" ||
+      host === "[::1]"
+    )) ||
+    (localAllowed && (
       host === "bestsell.local" ||
       host === "dev.bestsell.local"
     ))
@@ -273,7 +286,7 @@ export function buildHostMappingGuardStatement(db, hostCtx) {
 
 export function isHostMappingGuardError(err) {
   const msg = String(err?.message || err || "");
-  return /NOT NULL constraint failed:\s*site_domains\./i.test(msg);
+  return /NOT NULL constraint failed:\s*site_domains\.site_id\b/i.test(msg);
 }
 
 /**
@@ -346,7 +359,7 @@ export function verifyNoConflictingStoreParams(url, body, hostCtx) {
   }
   if (body && typeof body === "object") {
     for (const k of ["storeId", "shop"]) {
-      if (Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined && body[k] !== null && body[k] !== "") {
+      if (Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined) {
         if (typeof body[k] !== "string") {
           return { ok: false, status: 400, code: "INVALID_STORE_PARAM", error: "Tham số cửa hàng không hợp lệ." };
         }
@@ -366,7 +379,7 @@ export function verifyNoConflictingStoreParams(url, body, hostCtx) {
  */
 export function verifyExpectedStoreId(request, body, hostCtx) {
   if (!hostCtx || hostCtx.kind !== "tenant_host") return { ok: true };
-  if (body && Object.prototype.hasOwnProperty.call(body, "expectedStoreId") && body.expectedStoreId !== undefined && body.expectedStoreId !== null && typeof body.expectedStoreId !== "string") {
+  if (body && Object.prototype.hasOwnProperty.call(body, "expectedStoreId") && body.expectedStoreId !== undefined && typeof body.expectedStoreId !== "string") {
     return { ok: false, status: 400, code: "INVALID_EXPECTED_STORE", error: "Mã cửa hàng kỳ vọng không hợp lệ." };
   }
   const fromBody = typeof body?.expectedStoreId === "string" ? body.expectedStoreId.trim().toLowerCase() : "";

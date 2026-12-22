@@ -1678,6 +1678,9 @@ async function handleCreateOrder(request, env, storeId, hostCtx = null, url = nu
     return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu D1 (DB).");
   }
   const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
+  if (isTenantHost && typeof env.DB.batch !== "function") {
+    return errorResponse(503, "TRANSACTIONAL_WRITE_UNAVAILABLE", "Cơ sở dữ liệu không hỗ trợ giao dịch ghi nguyên tử.");
+  }
   let preParsedBody = null;
   if (isTenantHost) {
     const parsed = await readJsonBody(request);
@@ -1929,8 +1932,9 @@ async function handleCreateOrder(request, env, storeId, hostCtx = null, url = nu
           ...(snapshotStatement ? [snapshotStatement] : []),
         ];
         await env.DB.batch(writeBatch);
+      } else if (isTenantHost) {
+        return errorResponse(503, "TRANSACTIONAL_WRITE_UNAVAILABLE", "Cơ sở dữ liệu không hỗ trợ giao dịch ghi nguyên tử.");
       } else {
-        if (guardStatement) await guardStatement.run();
         await orderStatement.run();
       }
       orderCode = candidate;
@@ -7202,6 +7206,9 @@ async function handleRealEstateApi(request, env, url, hostCtx = null) {
     }
 
     if (isTenantHost) {
+      if (typeof env.DB.batch !== "function") {
+        return errorResponse(503, "TRANSACTIONAL_WRITE_UNAVAILABLE", "Cơ sở dữ liệu không hỗ trợ giao dịch ghi nguyên tử.");
+      }
       const strictOrigin = requireStrictSameOrigin(request, url);
       if (!strictOrigin.ok) return errorResponse(strictOrigin.status, strictOrigin.code, strictOrigin.error);
     } else {
@@ -7324,9 +7331,14 @@ async function handleRealEstateApi(request, env, url, hostCtx = null) {
     const guardStatement = isTenantHost ? buildHostMappingGuardStatement(env.DB, hostCtx) : null;
     const statements = [
       ...(guardStatement ? [guardStatement] : []),
-      env.DB.prepare(
-        "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-      ).bind(leadId, store, published.slug, name, phone, email, interest, source, note, now),
+      isTenantHost
+        ? env.DB.prepare(
+            "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) " +
+            "SELECT ?, ?, p.slug, ?, ?, ?, ?, ?, ?, ? FROM re_projects p WHERE p.project_id = ? AND p.store_id = ? AND p.published_json IS NOT NULL"
+          ).bind(leadId, store, name, phone, email, interest, source, note, now, published.project_id, store)
+        : env.DB.prepare(
+            "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          ).bind(leadId, store, published.slug, name, phone, email, interest, source, note, now),
     ];
     if (isBooking) {
       statements.push(env.DB.prepare(
