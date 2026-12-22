@@ -4,6 +4,7 @@ import { extname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createSqliteD1Adapter } from './sqlite-d1-adapter.mjs';
 import worker from '../worker/index.js';
+import { DEFAULT_SDVICO_PRODUCTS } from '../worker/shared/commerce-catalog.js';
 
 const root = process.cwd();
 const db = new DatabaseSync(':memory:');
@@ -771,59 +772,102 @@ db.prepare(
 // 11. P1 (29): Main-domain b2b-quotes seed parity with main (empty target shop DB)
 // =========================================================================
 {
+  const sdvicoSampleProductId = DEFAULT_SDVICO_PRODUCTS[0].id;
+  assert.ok(sdvicoSampleProductId, 'DEFAULT_SDVICO_PRODUCTS[0].id must be non-empty');
+  const shops = ['shophongto', 'thao-rita', 'shop-third'];
+  function countShopTables(targetDb, storeId) {
+    const countIfTable = (table) => {
+      const exists = targetDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?").get(table);
+      return exists ? targetDb.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE store_id = ?`).get(storeId).n : 0;
+    };
+    return {
+      settings: countIfTable('tenant_store_settings'),
+      products: countIfTable('tenant_products'),
+      quotes: countIfTable('b2b_quote_requests'),
+    };
+  }
+  function assertAllShops(targetDb, expected, label) {
+    for (const sid of shops) {
+      assert.deepEqual(countShopTables(targetDb, sid), expected[sid], `${label} (${sid})`);
+    }
+  }
+
+  // Sub-case 11A: pre-seed ONLY shophongto; leave thao-rita & shop-third empty
   const isoDb = new DatabaseSync(':memory:');
   for (const { tag } of journal.entries) {
     isoDb.exec(readFileSync(join(drizzleDir, `${tag}.sql`), 'utf8'));
   }
   const isoEnv = { DB: createSqliteD1Adapter(isoDb), ASSETS: mockAssets, CSP_MODE: 'enforce' };
-  // Pre-seed ONLY shophongto; leave thao-rita completely empty (0 settings, 0 products)
   const bootHt = await worker.fetch(new Request('https://bestsell.vn/api/public/catalog?storeId=shophongto'), isoEnv);
   assert.equal(bootHt.status, 200);
   const htSettingsPre = isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'shophongto'").get().n;
   const htProductsPre = isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'shophongto'").get().n;
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'thao-rita'").get().n, 0);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'thao-rita'").get().n, 0);
+  assert.ok(htSettingsPre > 0 && htProductsPre > 0, 'shophongto must be pre-seeded');
 
-  // (a) storeId ONLY in body (no query) with sample SDVICO productId -> 400 (matches main!), 0 settings & 0 products created for thao-rita
+  const expect11A = {
+    shophongto: { settings: htSettingsPre, products: htProductsPre, quotes: 0 },
+    'thao-rita': { settings: 0, products: 0, quotes: 0 },
+    'shop-third': { settings: 0, products: 0, quotes: 0 },
+  };
+  assertAllShops(isoDb, expect11A, '11A pre-(a)');
+
+  // (a) storeId ONLY in body (no query) with real DEFAULT_SDVICO_PRODUCTS[0].id -> 400 (matches main!), 0 settings & 0 products created for thao-rita
   const rBodyOnlyProd = await worker.fetch(new Request('https://bestsell.vn/api/public/b2b-quotes', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ storeId: 'thao-rita', productId: 'sdv-thuraya-mnb01', customerName: 'MainParityA', customerPhone: '0909111001' }),
+    body: JSON.stringify({ storeId: 'thao-rita', productId: sdvicoSampleProductId, customerName: 'MainParityA', customerPhone: '0909111001' }),
   }), isoEnv);
   assert.equal(rBodyOnlyProd.status, 400);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'thao-rita'").get().n, 0);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'thao-rita'").get().n, 0);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'shophongto'").get().n, htSettingsPre);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'shophongto'").get().n, htProductsPre);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM b2b_quote_requests").get().n, 0);
+  assertAllShops(isoDb, expect11A, '11A post-(a)');
 
   // (a2) storeId ONLY in body WITHOUT productId -> 201 saved to thao-rita, still 0 settings & 0 products for thao-rita
+  assertAllShops(isoDb, expect11A, '11A pre-(a2)');
   const rBodyOnlyNoProd = await worker.fetch(new Request('https://bestsell.vn/api/public/b2b-quotes', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ storeId: 'thao-rita', customerName: 'MainParityA2', customerPhone: '0909111002' }),
   }), isoEnv);
   assert.equal(rBodyOnlyNoProd.status, 201);
   assert.equal(isoDb.prepare("SELECT store_id FROM b2b_quote_requests WHERE customer_name = 'MainParityA2'").get().store_id, 'thao-rita');
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'thao-rita'").get().n, 0);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'thao-rita'").get().n, 0);
+  assertAllShops(isoDb, {
+    shophongto: { settings: htSettingsPre, products: htProductsPre, quotes: 0 },
+    'thao-rita': { settings: 0, products: 0, quotes: 1 },
+    'shop-third': { settings: 0, products: 0, quotes: 0 },
+  }, '11A post-(a2)');
+  isoDb.close();
 
-  // (b) URL ?storeId=shophongto differs from body storeId='thao-rita': with productId -> 400, without productId -> 201 saved to thao-rita, 0 seeded for thao-rita
-  const rDiffProd = await worker.fetch(new Request('https://bestsell.vn/api/public/b2b-quotes?storeId=shophongto', {
+  // Sub-case 11B: ALL 3 shops start empty; URL ?storeId=shop-third (non-default 3rd shop) differs from body storeId='thao-rita'
+  // Proves query is prioritized over body AND not ignored (otherwise default shophongto would be seeded).
+  const isoDbB = new DatabaseSync(':memory:');
+  for (const { tag } of journal.entries) {
+    isoDbB.exec(readFileSync(join(drizzleDir, `${tag}.sql`), 'utf8'));
+  }
+  const isoEnvB = { DB: createSqliteD1Adapter(isoDbB), ASSETS: mockAssets, CSP_MODE: 'enforce' };
+  const expect11BEmpty = {
+    shophongto: { settings: 0, products: 0, quotes: 0 },
+    'thao-rita': { settings: 0, products: 0, quotes: 0 },
+    'shop-third': { settings: 0, products: 0, quotes: 0 },
+  };
+  assertAllShops(isoDbB, expect11BEmpty, '11B pre-(b)');
+
+  const rDiffProd = await worker.fetch(new Request('https://bestsell.vn/api/public/b2b-quotes?storeId=shop-third', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ storeId: 'thao-rita', productId: 'sdv-thuraya-mnb01', customerName: 'MainParityB', customerPhone: '0909111003' }),
-  }), isoEnv);
+    body: JSON.stringify({ storeId: 'thao-rita', productId: sdvicoSampleProductId, customerName: 'MainParityB', customerPhone: '0909111003' }),
+  }), isoEnvB);
   assert.equal(rDiffProd.status, 400);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'thao-rita'").get().n, 0);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'thao-rita'").get().n, 0);
+  assertAllShops(isoDbB, expect11BEmpty, '11B post-(b)');
 
-  const rDiffNoProd = await worker.fetch(new Request('https://bestsell.vn/api/public/b2b-quotes?storeId=shophongto', {
+  assertAllShops(isoDbB, expect11BEmpty, '11B pre-(b2)');
+  const rDiffNoProd = await worker.fetch(new Request('https://bestsell.vn/api/public/b2b-quotes?storeId=shop-third', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ storeId: 'thao-rita', customerName: 'MainParityB2', customerPhone: '0909111004' }),
-  }), isoEnv);
+  }), isoEnvB);
   assert.equal(rDiffNoProd.status, 201);
-  assert.equal(isoDb.prepare("SELECT store_id FROM b2b_quote_requests WHERE customer_name = 'MainParityB2'").get().store_id, 'thao-rita');
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'thao-rita'").get().n, 0);
-  assert.equal(isoDb.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'thao-rita'").get().n, 0);
-  isoDb.close();
+  assert.equal(isoDbB.prepare("SELECT store_id FROM b2b_quote_requests WHERE customer_name = 'MainParityB2'").get().store_id, 'thao-rita');
+  assertAllShops(isoDbB, {
+    shophongto: { settings: 0, products: 0, quotes: 0 },
+    'thao-rita': { settings: 0, products: 0, quotes: 1 },
+    'shop-third': { settings: 0, products: 0, quotes: 0 },
+  }, '11B post-(b2)');
+  isoDbB.close();
 }
 
 console.log('PASS: ALL PHASE 1 HOST-RESOLVES-STORE TESTS PASSED (P0.1, P0.2, P1.1-P1.6, P2; 0 wrong-tenant rows)!');
