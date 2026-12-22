@@ -20,7 +20,41 @@
             return false;
         }
     }
+    const VALID_LOOKS = { 'so-cai': true, 'bang-hieu': true, 'xuong': true };
+    const HAS_PUBLIC_LOOK = document.documentElement.hasAttribute('data-look');
+    let _memLook = null;
+
+    function getCurrentPublicLook() {
+        if (_memLook && VALID_LOOKS[_memLook]) return _memLook;
+        const saved = safeGetStorage('bestsell_look', null);
+        if (saved && VALID_LOOKS[saved]) return saved;
+        const attr = document.documentElement.getAttribute('data-look');
+        return VALID_LOOKS[attr] ? attr : 'so-cai';
+    }
+
+    function syncLookButtons(look) {
+        document.querySelectorAll('[data-shell-look]').forEach(btn => {
+            const active = btn.getAttribute('data-shell-look') === look;
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            btn.classList.toggle('active', active);
+        });
+    }
+
+    window.setPublicLook = function (look) {
+        if (!HAS_PUBLIC_LOOK || !VALID_LOOKS[look]) return;
+        _memLook = look;
+        document.documentElement.setAttribute('data-look', look);
+        safeSetStorage('bestsell_look', look);
+        syncLookButtons(look);
+        window.dispatchEvent(new CustomEvent('bestsell:lookchange', { detail: { look } }));
+    };
+
     function initThemeFromStorage() {
+        if (HAS_PUBLIC_LOOK) {
+            const look = getCurrentPublicLook();
+            document.documentElement.setAttribute('data-look', look);
+            return;
+        }
         const savedAccent = safeGetStorage('bestsell_theme_accent', 'blue');
         const savedFont = safeGetStorage('bestsell_theme_font', 'sans');
         const savedStyle = safeGetStorage('bestsell_theme_style', 'minimal');
@@ -112,6 +146,13 @@
             const curAccent = document.documentElement.getAttribute('data-accent') || 'blue';
             const curFont = document.documentElement.getAttribute('data-font') || 'sans';
             const curStyle = document.documentElement.getAttribute('data-style') || 'minimal';
+            const curLook = HAS_PUBLIC_LOOK ? getCurrentPublicLook() : null;
+            const lookBtnsHtml = (extraClass) => `
+                <div class="bs-look-switcher ${extraClass}" role="group" aria-label="Đổi giao diện">
+                    <button type="button" class="bs-look-btn ${curLook === 'so-cai' ? 'active' : ''}" data-shell-look="so-cai" aria-pressed="${curLook === 'so-cai' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#C8371B;" aria-hidden="true"></span><span>Sổ cái</span></button>
+                    <button type="button" class="bs-look-btn ${curLook === 'bang-hieu' ? 'active' : ''}" data-shell-look="bang-hieu" aria-pressed="${curLook === 'bang-hieu' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#14213D;" aria-hidden="true"></span><span>Bảng hiệu</span></button>
+                    <button type="button" class="bs-look-btn ${curLook === 'xuong' ? 'active' : ''}" data-shell-look="xuong" aria-pressed="${curLook === 'xuong' ? 'true' : 'false'}"><span class="bs-look-dot" style="background:#1F4D3A;" aria-hidden="true"></span><span>Xưởng</span></button>
+                </div>`;
 
             headerHost.innerHTML = `
                 <header class="pub-topbar">
@@ -126,9 +167,9 @@
                             </div>
                             ${document.body.classList.contains('home-redesign') ? `<nav class="home-compact-nav" aria-label="Primary navigation">${linksHtml}</nav>` : ''}
                             <div class="pub-actions">
-                                <button type="button" class="btn btn-ghost btn-sm hide-mobile" data-shell-act="toggle-theme">
+                                ${HAS_PUBLIC_LOOK ? lookBtnsHtml('hide-mobile') : `<button type="button" class="btn btn-ghost btn-sm hide-mobile" data-shell-act="toggle-theme">
                                     <i class="fa-solid fa-palette" style="color:var(--primary-accent);"></i> <span data-i18n="nav_theme_customize">Tùy chỉnh giao diện</span>
-                                </button>
+                                </button>`}
                                 <div class="lang-switch" role="group" aria-label="Language switcher">
                                     <button type="button" class="lang-btn" data-lang="vi" data-shell-lang="vi">VI</button>
                                     <button type="button" class="lang-btn" data-lang="en" data-shell-lang="en">EN</button>
@@ -150,7 +191,7 @@
                         </div>
                     </div>
 
-                    <!-- Live Theme Customizer Bar -->
+                    ${HAS_PUBLIC_LOOK ? '' : `<!-- Live Theme Customizer Bar -->
                     <div id="themeCustomizerBar" class="theme-customizer-bar" style="display:none;">
                         <div class="container theme-customizer-inner">
                             <div class="theme-group">
@@ -174,7 +215,7 @@
                                 <button type="button" class="theme-opt-chip ${curStyle === 'sharp' ? 'active' : ''}" data-fg="style" data-shell-style="sharp">Sharp</button>
                             </div>
                         </div>
-                    </div>
+                    </div>`}
                 </header>
 
                 <div id="pubMobileDrawer" class="pub-mobile-drawer">
@@ -187,7 +228,10 @@
                         <a href="auth.html" id="pubAuthMobileBtn" class="btn btn-secondary btn-sm" style="flex:1;" data-i18n="nav_login">Đăng nhập</a>
                         <a href="builder.html" class="btn btn-primary btn-sm" style="flex:1;"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>
                     </div>
-                    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);display:flex;align-items:center;justify-content:space-between;">
+                    ${HAS_PUBLIC_LOOK ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);">
+                        <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:8px;" data-i18n="nav_look_switch">Đổi giao diện</div>
+                        ${lookBtnsHtml('bs-look-switcher--mobile')}
+                    </div>` : `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);display:flex;align-items:center;justify-content:space-between;">
                         <span style="font-size:0.75rem;color:var(--text-muted);">Màu chủ đạo:</span>
                         <div style="display:flex;gap:8px;">
                             <button type="button" class="theme-swatch" style="background:#2563eb;" data-shell-accent="blue"></button>
@@ -195,7 +239,7 @@
                             <button type="button" class="theme-swatch" style="background:#4f46e5;" data-shell-accent="indigo"></button>
                             <button type="button" class="theme-swatch" style="background:#18181b;" data-shell-accent="zinc"></button>
                         </div>
-                    </div>
+                    </div>`}
                 </div>
             `;
 
@@ -206,7 +250,7 @@
                     headerHost.querySelector('.mobile-menu-toggle').setAttribute('aria-expanded', 'true');
                 }
             }
-            if (window.location.hash.includes('theme-emerald')) {
+            if (!HAS_PUBLIC_LOOK && window.location.hash.includes('theme-emerald')) {
                 window.setThemeAccent('emerald');
                 window.setThemeStyle('soft');
             }
@@ -645,7 +689,7 @@
     if (!window.__bestSellShellEventsBound) {
         window.__bestSellShellEventsBound = true;
         document.addEventListener('click', (e) => {
-            const el = e.target.closest('[data-shell-act],[data-shell-lang],[data-shell-accent],[data-shell-font],[data-shell-style],[data-shell-sidebar]');
+            const el = e.target.closest('[data-shell-act],[data-shell-lang],[data-shell-look],[data-shell-accent],[data-shell-font],[data-shell-style],[data-shell-sidebar]');
             if (!el) return;
             const act = el.getAttribute('data-shell-act');
             if (act === 'toggle-theme') { window.toggleThemeBar && window.toggleThemeBar(); return; }
@@ -657,6 +701,8 @@
             if (act === 'logout') { window.bestSellShellLogout && window.bestSellShellLogout(); return; }
             const lang = el.getAttribute('data-shell-lang');
             if (lang) { window.BestSellI18n && window.BestSellI18n.setLang(lang); return; }
+            const look = el.getAttribute('data-shell-look');
+            if (look) { window.setPublicLook && window.setPublicLook(look); return; }
             const accent = el.getAttribute('data-shell-accent');
             if (accent) { window.setThemeAccent && window.setThemeAccent(accent, el); return; }
             const font = el.getAttribute('data-shell-font');

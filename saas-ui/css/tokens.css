@@ -141,3 +141,235 @@
     --radius-xl: 16px;
     --radius-full: 9999px;
 }
+
+
+/* ==========================================================================
+   THREE PUBLIC LOOKS (Scoped strictly to html[data-look]; :root untouched!)
+   ========================================================================== */
+html[data-look="so-cai"] {
+    --text-primary: #1F1B16;
+    --text-secondary: #4E453B;
+    --text-muted: #5C5247;
+    --text-inverted: #FFFFFF;
+    --bg-canvas: #F6F1E7;
+    --bg-surface: #FFFDF8;
+    --bg-subtle: #EFE7D8;
+    --bg-hover: #E6DBC6;
+    --border-color: #BFB49F;
+    --border-strong: #9E9179;
+    --primary-accent: #B33117;
+    --primary-hover: #8F2510;
+    --primary-subtle: #FBECE8;
+    --primary-border: #E5B4A8;
+    --ink-action: #1F1B16;
+    --ink-action-hover: #362F26;
+    --font-display: 'Lora', Georgia, serif;
+    --font-sans: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+    --radius-sm: 3px;
+    --radius-md: 3px;
+    --radius-lg: 3px;
+    --radius-xl: 3px;
+    --radius-full: 3px;
+    --shadow-xs: none;
+    --shadow-sm: none;
+    --shadow-md: 0 2px 0 rgba(31, 27, 22, 0.08);
+    --look-hero-bg: #FFFDF8;
+    --look-hero-ink: #1F1B16;
+    --look-hero-sub: #4E453B;
+    --look-hero-border: #BFB49F;
+    --look-cta-bg: #B33117;
+    --look-cta-hover: #8F2510;
+    --look-cta-ink: #FFFFFF;
+    --look-link: #9E2A13;
+    --look-link-hover: #7A1E0C;
+    --look-footer-bg: #EFE7D8;
+}
+
+html[data-look="bang-hieu"] {
+    --text-primary: #14213D;
+    --text-secondary: #334366;
+    --text-muted: #4A5A7D;
+    --text-inverted: #FFFFFF;
+    --bg-canvas: #FFFFFF;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #F2F5FA;
+    --bg-hover: #E5EBF5;
+    --border-color: #D5DBEA;
+    --border-strong: #B0BDD6;
+    --primary-accent: #14213D;
+    --primary-hover: #0C1528;
+    --primary-subtle: #EEF2FA;
+    --primary-border: #C5D0E6;
+    --ink-action: #14213D;
+    --ink-action-hover: #0C1528;
+    --font-display: 'Archivo', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-sans: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 10px;
+    --radius-xl: 12px;
+    --radius-full: 9999px;
+    --shadow-xs: 0 1px 2px rgba(20, 33, 61, 0.06);
+    --shadow-sm: 0 4px 12px rgba(20, 33, 61, 0.08);
+    --look-hero-bg: #14213D;
+    --look-hero-ink: #FFFFFF;
+    --look-hero-sub: #E4EAF7;
+    --look-hero-border: #14213D;
+    --look-cta-bg: #FFD23F;
+    --look-cta-hover: #F5C322;
+    --look-cta-ink: #14213D;
+    --look-link: #14213D;
+    --look-link-hover: #0C1528;
+    --look-footer-bg: #F2F5FA;
+}
+
+html[data-look="xuong"] {
+    --text-primary: #14201B;
+    --text-secondary: #3D4E47;
+    --text-muted: #4A5B53;
+    --text-inverted: #FFFFFF;
+    --bg-canvas: #FBFBF9;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #F2F5F3;
+    --bg-hover: #E6ECE8;
+    --border-color: #D7DED9;
+    --border-strong: #B8C4BC;
+    --primary-accent: #1F4D3A;
+    --primary-hover: #163A2B;
+    --primary-subtle: #EBF3EF;
+    --primary-border: #BDD3C7;
+    --ink-action: #14201B;
+    --ink-action-hover: #1F4D3A;
+    --font-display: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+    --radius-sm: 6px;
+    --radius-md: 6px;
+    --radius-lg: 6px;
+    --radius-xl: 6px;
+    --radius-full: 6px;
+    --shadow-xs: 0 1px 2px rgba(20, 32, 27, 0.04);
+    --shadow-sm: 0 2px 6px rgba(20, 32, 27, 0.06);
+    --look-hero-bg: #FFFFFF;
+    --look-hero-ink: #14201B;
+    --look-hero-sub: #3D4E47;
+    --look-hero-border: #D7DED9;
+    --look-cta-bg: #1F4D3A;
+    --look-cta-hover: #163A2B;
+    --look-cta-ink: #FFFFFF;
+    --look-link: #1F4D3A;
+    --look-link-hover: #133326;
+    --look-footer-bg: #F2F5F3;
+}
+
+/* Public Look Switcher (desktop + mobile) */
+html[data-look] .bs-look-switcher {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    background: var(--bg-subtle);
+}
+
+html[data-look] .bs-look-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px;
+    min-height: 32px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.76rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+html[data-look] .bs-look-btn:hover {
+    background: var(--bg-hover);
+}
+
+html[data-look] .bs-look-btn[aria-pressed="true"] {
+    background: var(--bg-surface);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+    font-weight: 700;
+}
+
+html[data-look] .bs-look-btn:focus-visible {
+    outline: 2px solid var(--primary-accent);
+    outline-offset: 2px;
+}
+
+html[data-look] .bs-look-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1px solid rgba(0, 0, 0, 0.25);
+    flex-shrink: 0;
+}
+
+html[data-look] .bs-look-switcher--mobile {
+    width: 100%;
+    justify-content: space-between;
+}
+
+html[data-look] .bs-look-switcher--mobile .bs-look-btn {
+    flex: 1;
+    justify-content: center;
+    min-height: 44px;
+}
+
+html[data-look] h1,
+html[data-look] h2,
+html[data-look] .h2-section,
+html[data-look] .hero-h1 {
+    font-family: var(--font-display, var(--font-sans));
+}
+
+html[data-look="so-cai"] h1,
+html[data-look="so-cai"] h2,
+html[data-look="so-cai"] .h2-section,
+html[data-look="so-cai"] .hero-h1 {
+    font-weight: 500;
+}
+
+html[data-look="bang-hieu"] h1,
+html[data-look="bang-hieu"] h2,
+html[data-look="bang-hieu"] .h2-section,
+html[data-look="bang-hieu"] .hero-h1 {
+    font-weight: 800;
+}
+
+html[data-look="xuong"] h1,
+html[data-look="xuong"] h2,
+html[data-look="xuong"] .h2-section,
+html[data-look="xuong"] .hero-h1 {
+    font-weight: 500;
+}
+
+html[data-look="bang-hieu"] .btn,
+html[data-look="bang-hieu"] .home-primary {
+    border-radius: 9999px;
+}
+
+/* Reduced motion scoped strictly under html[data-look] (covers app.css transitions & pseudo-elements) */
+@media (prefers-reduced-motion: reduce) {
+    html[data-look],
+    html[data-look] *,
+    html[data-look] *::before,
+    html[data-look] *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        transition-delay: 0ms !important;
+        scroll-behavior: auto !important;
+    }
+}

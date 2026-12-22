@@ -646,3 +646,223 @@
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+
+/* ==========================================================================
+   Three-Look Home Overrides (Scoped strictly to html[data-look])
+   ========================================================================== */
+html[data-look] .home-redesign {
+    --home-ink: var(--text-primary);
+    --home-paper: var(--bg-canvas);
+    --home-dark: var(--look-hero-bg);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+}
+
+html[data-look] .home-redesign .pub-topbar {
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-color);
+}
+
+html[data-look] .home-redesign .pub-nav-link.active {
+    color: var(--primary-accent);
+    background: var(--primary-subtle);
+}
+
+html[data-look] .home-redesign .pub-actions a[href="builder.html"],
+html[data-look] .home-redesign #pubMobileDrawer a[href="builder.html"] {
+    background: var(--primary-accent);
+    border-color: var(--primary-accent);
+    color: var(--text-inverted);
+}
+
+html[data-look] .home-redesign .pub-actions a[href="builder.html"]:hover,
+html[data-look] .home-redesign #pubMobileDrawer a[href="builder.html"]:hover {
+    background: var(--primary-hover);
+    border-color: var(--primary-hover);
+    color: var(--text-inverted);
+}
+
+html[data-look] .home-redesign .hero-split {
+    background: var(--look-hero-bg);
+    color: var(--look-hero-ink);
+    border: 1px solid var(--look-hero-border);
+    border-radius: var(--radius-xl);
+}
+
+html[data-look="so-cai"] .home-redesign .hero-split {
+    border-style: dashed;
+}
+
+html[data-look] .home-redesign .home-kicker {
+    color: var(--look-link);
+}
+
+html[data-look="bang-hieu"] .home-redesign .home-kicker {
+    color: #FFD23F;
+}
+
+html[data-look] .home-redesign .home-kicker > span:first-child {
+    background: currentColor;
+}
+
+html[data-look] .home-redesign .hero-h1 {
+    color: var(--look-hero-ink);
+    letter-spacing: -0.025em;
+}
+
+html[data-look] .home-redesign .hero-desc {
+    color: var(--look-hero-sub);
+}
+
+html[data-look] .home-redesign .home-primary {
+    background: var(--look-cta-bg);
+    color: var(--look-cta-ink);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+}
+
+html[data-look] .home-redesign .home-primary:hover,
+html[data-look] .home-redesign .home-primary:focus-visible {
+    background: var(--look-cta-hover);
+    color: var(--look-cta-ink);
+}
+
+html[data-look="bang-hieu"] .home-redesign .home-primary {
+    border-radius: 9999px;
+}
+
+html[data-look] .home-redesign .home-secondary,
+html[data-look] .home-redesign .home-secondary:hover {
+    color: var(--look-hero-ink);
+}
+
+html[data-look] .home-redesign .home-product {
+    border-color: var(--border-color);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-md);
+}
+
+html[data-look="bang-hieu"] .home-redesign .home-product {
+    border-color: rgba(255, 255, 255, 0.28);
+    background: #0E182E;
+    color: #E4EAF7;
+}
+
+html[data-look] .home-redesign .h2-section,
+html[data-look] .home-redesign .bs-step-copy h3,
+html[data-look] .home-redesign .bs-sample-title,
+html[data-look] .home-redesign .bs-pricing-line {
+    color: var(--text-primary);
+}
+
+html[data-look] .home-redesign .bs-step-copy p,
+html[data-look] .home-redesign .bs-section-sub,
+html[data-look] .home-redesign .bs-sample-desc,
+html[data-look] .home-redesign .bs-pricing-subdomain {
+    color: var(--text-secondary);
+}
+
+html[data-look] .home-redesign .home-text-link,
+html[data-look] .home-redesign .bs-sample-link,
+html[data-look] .home-redesign .home-case-kicker,
+html[data-look] .home-redesign .bs-step-num,
+html[data-look] .home-redesign .bs-sample-tag {
+    color: var(--look-link);
+}
+
+html[data-look] .home-redesign .home-text-link:hover,
+html[data-look] .home-redesign .bs-sample-link:hover {
+    color: var(--look-link-hover);
+}
+
+html[data-look="so-cai"] .home-redesign .bs-steps-list,
+html[data-look="so-cai"] .home-redesign .bs-sdvico-block,
+html[data-look="so-cai"] .home-redesign .bs-pricing-band {
+    border-style: dashed;
+}
+
+html[data-look] .home-redesign .home-bottom-cta {
+    background: var(--look-hero-bg);
+    border: 1px solid var(--look-hero-border);
+    border-radius: var(--radius-xl);
+}
+
+html[data-look] .home-redesign .home-bottom-cta .h2-section {
+    color: var(--look-hero-ink);
+}
+
+html[data-look] .home-redesign .pub-footer {
+    background: var(--look-footer-bg);
+    border-top: 1px solid var(--border-color);
+}
+
+/* Look-specific signature details (all labeled "Ví dụ" where sample data) */
+html[data-look="so-cai"] .bs-look-a-only {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 0;
+    padding: 8px 12px;
+    border-top: 1px dashed #BFB49F;
+    border-bottom: 1px dashed #BFB49F;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    color: #1F1B16;
+    background: #F6F1E7;
+}
+
+html[data-look="bang-hieu"] .bs-look-b-only {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+}
+
+html[data-look="bang-hieu"] .bs-look-b-tags span {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 11px;
+    border: 1px solid #FFD23F;
+    border-radius: 9999px;
+    color: #FFD23F;
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+
+html[data-look="xuong"] .bs-look-c-only {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 8px 12px;
+    border: 1px solid #D7DED9;
+    border-radius: 6px;
+    background: #FBFBF9;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: #14201B;
+}
+
+html[data-look] .bs-example-tag {
+    display: inline-block;
+    padding: 1px 6px;
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+/* Keep Row 2 nav visible until 1440px when 3-look switcher is shown so 1280px never overflows horizontally */
+@media (max-width: 1439px) {
+    html[data-look] .home-redesign .home-compact-nav {
+        display: none;
+    }
+    html[data-look] .home-redesign .pub-header-row-nav {
+        display: block;
+    }
+}
