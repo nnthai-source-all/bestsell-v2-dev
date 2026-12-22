@@ -249,10 +249,10 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
   const ref = createRefModel();
   let firstHarnessError = null;
 
-  // Dual independent check-point ledgers (11 §2.2)
-  const eventsOccurred = new Set();
-  const checksPassed = new Set();
-  const recordEvent = (key) => { eventsOccurred.add(key); };
+  // Dual independent check-point ledgers with counts (11 §2.2 + 15 §3: both missing AND duplicate checks fail!)
+  const eventsOccurred = new Map();
+  const checksPassed = new Map();
+  const recordEvent = (key) => { eventsOccurred.set(key, (eventsOccurred.get(key) || 0) + 1); };
 
   const server = {
     topupCredits: 45,
@@ -479,8 +479,9 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         assertStep(s4, "#f1f5f9", "4. Quyền lợi kích hoạt", label, "stepP4");
       }
 
-      // Check polling notice priority — BOTH presence AND absence (03 §3.2 + 11 §2.1 & §2.5 X5)
+      // Check polling notice priority — EXACT strings & displayed seconds (5/30) (03 §3.2 + 11 §2.1, §2.5 + 15 §4.2-4.3)
       const pollHtml = getEl("invPollingStatus").innerHTML;
+      const expSec = Math.round(ref.pollIntervalMs() / 1000);
       const expShowRetryPoll = ref.notice === "poll_stopped";
       if (getEl("btnRetryPoll").hidden !== !expShowRetryPoll) {
         failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: btnRetryPoll.hidden=${getEl("btnRetryPoll").hidden}, exp=${!expShowRetryPoll}`);
@@ -489,43 +490,66 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: reportUnknown warning must be ABSENT, got "${pollHtml}"`);
       }
       if (ref.notice === "not_found") {
-        if (!pollHtml.includes("Không tìm thấy phiếu")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected not_found notice`);
+        const exp = '<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Không tìm thấy phiếu, vui lòng tải lại trang</span>';
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact not_found notice, got "${pollHtml}"`);
       } else if (ref.notice === "poll_stopped") {
-        if (!pollHtml.includes("Tạm dừng tự động kiểm tra")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected poll_stopped notice`);
-        if (ref.reportUnknown && !pollHtml.includes("Chưa rõ đã ghi nhận hay chưa")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected combined reportUnknown+poll_stopped notice`);
+        const exp = ref.reportUnknown
+          ? '<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Chưa rõ đã ghi nhận hay chưa. Tạm dừng tự động kiểm tra.</span>'
+          : '<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Tạm dừng tự động kiểm tra</span>';
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact poll_stopped notice, got "${pollHtml}"`);
       } else if (ref.phase === "done") {
-        if (inv.status === "rejected" && !pollHtml.includes("Phiếu không được duyệt")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected rejected notice`);
-        if (inv.status === "approved" && !pollHtml.includes("Ban quản trị duyệt")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected approved notice`);
+        const exp = inv.status === "rejected"
+          ? '<span style="color:#b91c1c;"><i class="fa-solid fa-circle-xmark"></i> Phiếu không được duyệt. Vui lòng liên hệ hỗ trợ hoặc tạo phiếu mới.</span>'
+          : '<strong style="color:#059669;"><i class="fa-solid fa-check"></i> Khoản tiền đã được Ban quản trị duyệt!</strong>';
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact done notice, got "${pollHtml}"`);
       } else if (ref.reportUnknown) {
-        if (!pollHtml.includes("Chưa rõ đã ghi nhận hay chưa, hệ thống đang kiểm tra lại trạng thái phiếu")) {
-          failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected reportUnknown notice, got "${pollHtml}"`);
-        }
+        const exp = `<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Chưa rõ đã ghi nhận hay chưa, hệ thống đang kiểm tra lại trạng thái phiếu (mỗi ${expSec} giây)…</span>`;
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact reportUnknown notice (${expSec}s), got "${pollHtml}"`);
       } else if (ref.notice === "verify_error") {
-        if (!pollHtml.includes("Chưa tải được số dư sau đối soát")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected verify_error notice`);
+        const exp = `<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Chưa tải được số dư sau đối soát, đang tự động thử lại mỗi ${expSec} giây…</span>`;
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact verify_error notice (${expSec}s), got "${pollHtml}"`);
       } else if (ref.notice === "poll_error") {
-        if (!pollHtml.includes("Chưa kiểm tra được trạng thái thanh toán")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected poll_error notice`);
+        const exp = `<span style="color:#b45309;"><i class="fa-solid fa-triangle-exclamation"></i> Chưa kiểm tra được trạng thái thanh toán, đang tự động thử lại mỗi ${expSec} giây…</span>`;
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact poll_error notice (${expSec}s), got "${pollHtml}"`);
       } else if (ref.phase === "verifying") {
-        if (!pollHtml.includes("Đã nhận tiền, đang xác minh số dư")) {
-          failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected normal verifying pollHtml, got "${pollHtml}"`);
-        }
+        const exp = `<i class="fa-solid fa-rotate fa-spin"></i> Đã nhận tiền, đang xác minh số dư (mỗi ${expSec} giây)…`;
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact verifying pollHtml (${expSec}s), got "${pollHtml}"`);
       } else {
-        if (!pollHtml.includes("Tự động kiểm tra đối soát mỗi")) {
-          failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected normal open pollHtml, got "${pollHtml}"`);
-        }
+        const exp = `<i class="fa-solid fa-rotate fa-spin"></i> Tự động kiểm tra đối soát mỗi ${expSec} giây…`;
+        if (pollHtml !== exp) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected exact open pollHtml (${expSec}s), got "${pollHtml}"`);
       }
     }
 
-    checksPassed.add(eventKey);
+    const nextCount = (checksPassed.get(eventKey) || 0) + 1;
+    checksPassed.set(eventKey, nextCount);
+    const occCount = eventsOccurred.get(eventKey) || 0;
+    if (nextCount > occCount) {
+      failCheck("DUPLICATE_CHECK_POINT", `seed=${seed} ${label}: check point "${eventKey}" ran ${nextCount} times but event occurred ${occCount} times!`);
+    }
   }
 
   function verifyAllCheckPoints(contextLabel) {
     flushHarnessErrors();
-    const missing = [...eventsOccurred].filter(k => !checksPassed.has(k));
-    const extra = [...checksPassed].filter(k => !eventsOccurred.has(k));
-    if (missing.length > 0 || extra.length > 0) {
+    const missing = [];
+    const extra = [];
+    for (const [k, occ] of eventsOccurred.entries()) {
+      const pass = checksPassed.get(k) || 0;
+      if (pass < occ) missing.push(`${k}(${pass}/${occ})`);
+      if (pass > occ) extra.push(`${k}(${pass}/${occ})`);
+    }
+    for (const [k, pass] of checksPassed.entries()) {
+      if (!eventsOccurred.has(k)) extra.push(`${k}(${pass}/0)`);
+    }
+    if (missing.length > 0) {
       failCheck(
         "MISSING_CHECK_POINT",
-        `seed=${seed} ${contextLabel}: check-point ledger mismatch! missing=[${missing.slice(0, 8).join(", ")}] (total=${missing.length}), extra=[${extra.slice(0, 8).join(", ")}] (total=${extra.length})`
+        `seed=${seed} ${contextLabel}: check-point ledger missing! missing=[${missing.slice(0, 8).join(", ")}] (total=${missing.length})`
+      );
+    }
+    if (extra.length > 0) {
+      failCheck(
+        "DUPLICATE_CHECK_POINT",
+        `seed=${seed} ${contextLabel}: check-point ledger extra/duplicate! extra=[${extra.slice(0, 8).join(", ")}] (total=${extra.length})`
       );
     }
   }
@@ -1129,7 +1153,7 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
   return {
     now: () => now,
     ref, server, pendingNet, trace, traceEvents, toasts, timers, getEl, storeState,
-    eventsOccurred, checksPassed,
+    eventsOccurred, checksPassed, recordEvent,
     api: sandbox.window.__billingTestApi || null,
     topupButtons, docListeners,
     expectReq, assertQueueEmpty, assertDomMatchesRef, verifyAllCheckPoints, failCheck,
@@ -1174,30 +1198,30 @@ function detectChainsAndSignatures(events) {
   const hits = { p11: false, p12: false, p13: false, p14: false };
   const sigs = { p11: null, p12: null, p13: null, p14: null };
 
-  function buildChainSig(startIdx, endIdx, idMap, relevantKinds) {
+  function buildChainSig(startIdx, endIdx, idMap, relevantKinds, reqRoleMap = null) {
     const mapId = (v) => (v && idMap.has(v) ? idMap.get(v) : v);
+    const reqTag = (e) => (reqRoleMap && reqRoleMap.has(e.reqId) ? reqRoleMap.get(e.reqId) : e.kind);
     const out = [];
     for (let i = startIdx; i <= endIdx && i < events.length; i++) {
       const e = events[i];
       if (e.type === "TIMER_TICK") {
         out.push(`TICK(sent=${e.sent})`);
       } else if (e.type === "SEND" && relevantKinds.has(e.kind)) {
-        out.push(`SEND:${e.kind}${e.invId ? `(${mapId(e.invId)})` : ""}`);
+        out.push(`SEND:${reqTag(e)}${e.invId ? `(${mapId(e.invId)})` : ""}`);
       } else if (e.type === "READ_WALLET" && relevantKinds.has(e.kind)) {
-        out.push(`RW:${e.kind}`);
+        out.push(`RW:${reqTag(e)}`);
       } else if (e.type === "READ_ACTIVE" && relevantKinds.has(e.kind)) {
-        out.push(`RA:${e.kind}`);
+        out.push(`RA:${reqTag(e)}`);
       } else if (e.type === "REL" && relevantKinds.has(e.kind)) {
-        const extra = e.invId ? `(${mapId(e.invId)}${e.invStatus ? `:${e.invStatus}` : ""})`
-          : (e.activeId ? `(active=${mapId(e.activeId)})` : "");
-        out.push(`REL:${e.kind}->${e.status}${extra}`);
+        // 15 §1.2: Exclude returned payload data (e.g. invStatus/activeId) from schedule signature!
+        out.push(`REL:${reqTag(e)}->${e.status}${e.invId ? `(${mapId(e.invId)})` : ""}`);
       }
     }
     return out.join("|");
   }
 
   // --- P1.1 ---
-  // create->201(B) while A open -> status_poll(B)->200(approved) -> overview_verify (sent AFTER status_poll(B) rel!) -> 200(done) -> post-done overview->200(active=A), card stays B!
+  // create->201(B) while A open -> status_poll(B)->200(approved) -> overview_verify (sent AFTER status_poll(B) rel, card=B) -> 200(done) -> post-done overview (SENT AFTER done!) -> 200(active=A, card stays B)!
   p11Loop:
   for (let i = 0; i < events.length; i++) {
     const cr = events[i];
@@ -1210,17 +1234,20 @@ function detectChainsAndSignatures(events) {
       if (stB.type !== "REL" || stB.kind !== "status_poll" || stB.status !== 200 || stB.invId !== invB || stB.invStatus !== "approved" || stB.phaseAfter !== "verifying") continue;
       for (let k = j + 1; k < events.length; k++) {
         const vOv = events[k];
-        if (vOv.type !== "REL" || vOv.kind !== "overview_verify" || vOv.status !== 200 || !vOv.justDone || vOv.phaseAfter !== "done" || !vOv.walletVerifiedAfter) continue;
+        if (vOv.type !== "REL" || vOv.kind !== "overview_verify" || vOv.status !== 200 || !vOv.justDone || vOv.phaseAfter !== "done" || !vOv.walletVerifiedAfter || vOv.cardIdAfter !== invB) continue;
         const vSend = sendIdxByReq.get(vOv.reqId);
         if (vSend === undefined || vSend < j) continue; // MUST be sent AFTER B approved!
         for (let m = k + 1; m < events.length; m++) {
           const pOv = events[m];
           if (pOv.type !== "REL" || (pOv.kind !== "overview_indep" && pOv.kind !== "overview_verify") || pOv.status !== 200) continue;
+          const pSend = sendIdxByReq.get(pOv.reqId);
+          if (pSend === undefined || !(pSend > k)) continue; // 15 §1.1: post-done overview MUST be SENT AFTER done!
           if (!pOv.activeId || !openA.includes(pOv.activeId)) continue;
           if (pOv.cardIdAfter !== invB || pOv.phaseAfter !== "done") continue;
           hits.p11 = true;
           const idMap = new Map([[pOv.activeId, "A"], [invB, "B"]]);
-          sigs.p11 = buildChainSig(0, m, idMap, new Set(["overview_indep", "overview_verify", "create", "report", "status_poll"]));
+          const roleMap = new Map([[vOv.reqId, "ov_verify"], [pOv.reqId, "ov_post"]]);
+          sigs.p11 = buildChainSig(0, m, idMap, new Set(["overview_indep", "overview_verify", "create", "report", "status_poll"]), roleMap);
           break p11Loop;
         }
       }
@@ -1228,7 +1255,7 @@ function detectChainsAndSignatures(events) {
   }
 
   // --- P1.2 ---
-  // SEND status_poll(X) < SEND report(X) < REL status_poll(X)->200(approved, verifying) < REL report(X)->200(customer_reported, still verifying) < SEND+REL overview_verify->200(done, toasts=1) < SEND+REL create->201
+  // SEND status_poll(X) < SEND report(X) < REL status_poll(X)->200(approved, verifying) < REL report(X)->200(customer_reported, still verifying) < SEND+REL overview_verify (same card X)->200(done, toasts=1) < SEND+REL create->201
   p12Loop:
   for (let i = 0; i < events.length; i++) {
     const stRel = events[i];
@@ -1243,9 +1270,9 @@ function detectChainsAndSignatures(events) {
       if (rpSend === undefined || !(stSend < rpSend && rpSend < i)) continue;
       for (let k = j + 1; k < events.length; k++) {
         const vOv = events[k];
-        if (vOv.type !== "REL" || vOv.kind !== "overview_verify" || vOv.status !== 200 || !vOv.justDone || vOv.phaseAfter !== "done" || vOv.toastsAfter !== 1) continue;
+        if (vOv.type !== "REL" || vOv.kind !== "overview_verify" || vOv.status !== 200 || !vOv.justDone || vOv.phaseAfter !== "done" || vOv.toastsAfter !== 1 || vOv.cardIdAfter !== invX) continue;
         const vSend = sendIdxByReq.get(vOv.reqId);
-        if (vSend === undefined || vSend < j) continue;
+        if (vSend === undefined || vSend < j || events[vSend].cardIdAtSend !== invX) continue;
         for (let m = k + 1; m < events.length; m++) {
           const postCr = events[m];
           if (postCr.type !== "REL" || postCr.kind !== "create") continue;
@@ -1262,28 +1289,35 @@ function detectChainsAndSignatures(events) {
   }
 
   // --- P1.3 ---
-  // Reached done (verified) -> newer overview (seq2 > seq1) REL 503 (walletVerified=false) -> older overview (seq1) REL 200 (discarded, walletVerified still false!) -> recovery overview (seq3 > seq2) REL 200 (walletVerified=true, no extra toast!)
+  // Reached done (verified) on card X -> oldOv & newOv BOTH sent after done on same card X (old.seq < new.seq) -> newOv REL 503 -> oldOv REL 200 (discarded) -> recOv REL 200 (recovered, same toast count!)
   p13Loop:
   for (let d = 0; d < events.length; d++) {
     const doneEv = events[d];
     if (doneEv.type !== "REL" || doneEv.kind !== "overview_verify" || doneEv.status !== 200 || !doneEv.justDone || doneEv.phaseAfter !== "done") continue;
     const doneToasts = doneEv.toastsAfter;
+    const doneCard = doneEv.cardIdAfter;
     for (let i = d + 1; i < events.length; i++) {
       const new503 = events[i];
       if (new503.type !== "REL" || (new503.kind !== "overview_indep" && new503.kind !== "overview_verify") || new503.status !== 503 || new503.walletVerifiedAfter !== false) continue;
+      const newSend = sendIdxByReq.get(new503.reqId);
+      if (newSend === undefined || newSend <= d || events[newSend].cardIdAtSend !== doneCard) continue;
       for (let j = i + 1; j < events.length; j++) {
         const old200 = events[j];
         if (old200.type !== "REL" || (old200.kind !== "overview_indep" && old200.kind !== "overview_verify") || old200.status !== 200) continue;
         if (old200.seq === null || new503.seq === null || !(old200.seq < new503.seq)) continue;
+        const oldSend = sendIdxByReq.get(old200.reqId);
+        if (oldSend === undefined || oldSend <= d || events[oldSend].cardIdAtSend !== doneCard) continue;
         if (old200.walletVerifiedAfter !== false) continue; // MUST be discarded!
         for (let k = j + 1; k < events.length; k++) {
           const rec200 = events[k];
           if (rec200.type !== "REL" || (rec200.kind !== "overview_indep" && rec200.kind !== "overview_verify") || rec200.status !== 200) continue;
           if (rec200.seq === null || !(rec200.seq > new503.seq)) continue;
+          const recSend = sendIdxByReq.get(rec200.reqId);
+          if (recSend === undefined || recSend <= d || events[recSend].cardIdAtSend !== doneCard) continue;
           if (rec200.walletVerifiedAfter !== true || rec200.toastsAfter !== doneToasts) continue;
           hits.p13 = true;
-          const oldSend = sendIdxByReq.get(old200.reqId) ?? d;
-          sigs.p13 = buildChainSig(Math.min(oldSend, d + 1), k, new Map(), new Set(["overview_indep", "overview_verify"]));
+          const roleMap = new Map([[old200.reqId, "ov_old"], [new503.reqId, "ov_new"], [rec200.reqId, "ov_rec"]]);
+          sigs.p13 = buildChainSig(oldSend, k, new Map(), new Set(["overview_indep", "overview_verify"]), roleMap);
           break p13Loop;
         }
       }
@@ -1291,7 +1325,8 @@ function detectChainsAndSignatures(events) {
   }
 
   // --- P1.4 ---
-  // SEND status_poll(A) < REL create->201(B) < SEND status_poll(B) < REL status_poll(A)->503 (while status_poll(B) STILL in-flight, pollFailuresAfter===0!) < REL status_poll(B)->200
+  // SEND status_poll(A) < REL create->201(B) < SEND status_poll(B) < REL status_poll(A)->503 (B still in-flight, pollFailuresAfter===0)
+  // < TIMER_TICK(sent=false while B still in-flight <10s) < REL status_poll(B)->200 < TIMER_TICK(sent=true) < SEND next status_poll(B)!
   p14Loop:
   for (let i = 0; i < events.length; i++) {
     const stARel = events[i];
@@ -1310,9 +1345,27 @@ function detectChainsAndSignatures(events) {
         if (stBRelIdx === undefined || !(stBRelIdx > i)) continue; // B MUST still be in-flight when A fails 503!
         const stBRel = events[stBRelIdx];
         if (stBRel.status !== 200) continue;
+        // 15 §1.4: Require post-503 tick while B held (<10s, sent=false), AND next GET status(B) after B released!
+        let tickHeldIdx = -1;
+        for (let t = i + 1; t < stBRelIdx; t++) {
+          if (events[t].type === "TIMER_TICK" && events[t].sent === false && (events[t].t - stBSendEv.t) < 10000) {
+            tickHeldIdx = t;
+            break;
+          }
+        }
+        if (tickHeldIdx < 0) continue;
+        let nextStBSendIdx = -1;
+        for (let n = stBRelIdx + 1; n < events.length; n++) {
+          if (events[n].type === "SEND" && events[n].kind === "status_poll" && events[n].invId === invB && events[n].reqId !== stBSendEv.reqId) {
+            nextStBSendIdx = n;
+            break;
+          }
+        }
+        if (nextStBSendIdx < 0) continue;
         hits.p14 = true;
         const idMap = new Map([[invA, "A"], [invB, "B"]]);
-        sigs.p14 = buildChainSig(stASend, stBRelIdx, idMap, new Set(["status_poll", "create", "history"]));
+        const roleMap = new Map([[stARel.reqId, "st_A"], [stBSendEv.reqId, "st_B1"], [events[nextStBSendIdx].reqId, "st_B2"]]);
+        sigs.p14 = buildChainSig(stASend, nextStBSendIdx, idMap, new Set(["status_poll", "create", "history"]), roleMap);
         break p14Loop;
       }
     }
@@ -1322,36 +1375,56 @@ function detectChainsAndSignatures(events) {
 }
 
 // ---------------------------------------------------------------------------
-// 2b. Negative Unit Tests for Strict Chain Detector (11 §2.4)
+// 2b. Negative Unit Tests for Strict Chain Detector (11 §2.4 + 15 §1.3)
 // ---------------------------------------------------------------------------
 {
-  // Negative test 1: Seed-123 pattern (overview 503 BEFORE done, NOT after done) MUST NOT match P1.3!
+  // Full positive P1.1 trace template (verify sanity first!)
+  const makeP11Trace = ({ verifySendPos, postSendPos }) => {
+    const evs = [];
+    if (verifySendPos === "before_approve") evs.push({ t: 0, type: "SEND", reqId: 4, kind: "overview_verify", seq: 4, cardIdAtSend: "inv_pos_2" });
+    if (postSendPos === "before_approve") evs.push({ t: 0, type: "SEND", reqId: 5, kind: "overview_indep", seq: 5, cardIdAtSend: "inv_pos_2" });
+    evs.push({ t: 0, type: "SEND", reqId: 2, kind: "create" });
+    evs.push({ t: 0, type: "REL", reqId: 2, kind: "create", status: 201, invId: "inv_pos_2", openBeforeCreate: ["inv_pos_1"], cardIdAfter: "inv_pos_2", phaseAfter: "open" });
+    evs.push({ t: 5000, type: "SEND", reqId: 3, kind: "status_poll", invId: "inv_pos_2", seq: 3, cardIdAtSend: "inv_pos_2" });
+    evs.push({ t: 5000, type: "REL", reqId: 3, kind: "status_poll", status: 200, invId: "inv_pos_2", invStatus: "approved", cardIdAfter: "inv_pos_2", phaseAfter: "verifying" });
+    if (verifySendPos === "after_approve") evs.push({ t: 5000, type: "SEND", reqId: 4, kind: "overview_verify", seq: 4, cardIdAtSend: "inv_pos_2" });
+    if (postSendPos === "between_approve_and_done") evs.push({ t: 5000, type: "SEND", reqId: 5, kind: "overview_indep", seq: 5, cardIdAtSend: "inv_pos_2" });
+    evs.push({ t: 5000, type: "REL", reqId: 4, kind: "overview_verify", status: 200, seq: 4, justDone: true, cardIdAfter: "inv_pos_2", phaseAfter: "done", walletVerifiedAfter: true, toastsAfter: 1 });
+    if (postSendPos === "after_done") evs.push({ t: 5000, type: "SEND", reqId: 5, kind: "overview_indep", seq: 5, cardIdAtSend: "inv_pos_2" });
+    evs.push({ t: 5000, type: "REL", reqId: 5, kind: "overview_indep", status: 200, seq: 5, activeId: "inv_pos_1", cardIdAfter: "inv_pos_2", phaseAfter: "done", walletVerifiedAfter: true, toastsAfter: 1 });
+    return evs;
+  };
+  if (detectChainsAndSignatures(makeP11Trace({ verifySendPos: "after_approve", postSendPos: "after_done" })).hits.p11 !== true) {
+    failSummary("CHAIN_POS_P11", "Positive P1.1 template must match P1.1!");
+  }
+  // Negative P1.1a: ONLY move SEND of overview_verify before B approved -> MUST fail (directly guards vSend < j check!)
+  if (detectChainsAndSignatures(makeP11Trace({ verifySendPos: "before_approve", postSendPos: "after_done" })).hits.p11 !== false) {
+    failSummary("CHAIN_NEG_P11_VERIFY_EARLY", "Negative test failed: verify overview sent BEFORE B approved matched P1.1!");
+  }
+  // Negative P1.1b: ONLY move SEND of post-done overview before B approved (seed-10 pattern) -> MUST fail!
+  if (detectChainsAndSignatures(makeP11Trace({ verifySendPos: "after_approve", postSendPos: "before_approve" })).hits.p11 !== false) {
+    failSummary("CHAIN_NEG_P11_POST_BEFORE_APPROVE", "Negative test failed: post overview sent BEFORE B approved matched P1.1!");
+  }
+  // Negative P1.1c: ONLY move SEND of post-done overview between B approved and done (seed-62 pattern) -> MUST fail!
+  if (detectChainsAndSignatures(makeP11Trace({ verifySendPos: "after_approve", postSendPos: "between_approve_and_done" })).hits.p11 !== false) {
+    failSummary("CHAIN_NEG_P11_POST_BETWEEN", "Negative test failed: post overview sent BETWEEN approve and done matched P1.1!");
+  }
+
+  // Negative P1.3: Seed-123 pattern (overview 503 BEFORE done, NOT after done) -> MUST NOT match P1.3!
   const seed123LikeEvents = [
-    { t: 0, type: "SEND", reqId: 1, kind: "overview_indep", seq: 1 },
-    { t: 0, type: "SEND", reqId: 2, kind: "overview_indep", seq: 2 },
+    { t: 0, type: "SEND", reqId: 1, kind: "overview_indep", seq: 1, cardIdAtSend: "inv_123_1" },
+    { t: 0, type: "SEND", reqId: 2, kind: "overview_indep", seq: 2, cardIdAtSend: "inv_123_1" },
     { t: 0, type: "REL", reqId: 2, kind: "overview_indep", status: 503, seq: 2, phaseAfter: "open", walletVerifiedAfter: false, toastsAfter: 0 },
     { t: 0, type: "REL", reqId: 1, kind: "overview_indep", status: 200, seq: 1, phaseAfter: "open", walletVerifiedAfter: false, toastsAfter: 0 },
     { t: 5000, type: "REL", reqId: 3, kind: "status_poll", status: 200, invId: "inv_123_1", invStatus: "approved", phaseAfter: "verifying", toastsAfter: 0 },
-    { t: 5000, type: "SEND", reqId: 4, kind: "overview_verify", seq: 4 },
-    { t: 5000, type: "REL", reqId: 4, kind: "overview_verify", status: 200, seq: 4, justDone: true, phaseAfter: "done", walletVerifiedAfter: true, toastsAfter: 1 },
+    { t: 5000, type: "SEND", reqId: 4, kind: "overview_verify", seq: 4, cardIdAtSend: "inv_123_1" },
+    { t: 5000, type: "REL", reqId: 4, kind: "overview_verify", status: 200, seq: 4, justDone: true, cardIdAfter: "inv_123_1", phaseAfter: "done", walletVerifiedAfter: true, toastsAfter: 1 },
   ];
-  const neg1 = detectChainsAndSignatures(seed123LikeEvents);
-  if (neg1.hits.p13 !== false) failSummary("CHAIN_NEG_P13", "Negative test failed: seed-123 pattern (503 before done) matched P1.3!");
+  if (detectChainsAndSignatures(seed123LikeEvents).hits.p13 !== false) {
+    failSummary("CHAIN_NEG_P13", "Negative test failed: seed-123 pattern (503 before done) matched P1.3!");
+  }
 
-  // Negative test 2: Seed-10 pattern (overview sent BEFORE B approved, released after) MUST NOT match P1.1!
-  const seed10LikeEvents = [
-    { t: 0, type: "SEND", reqId: 1, kind: "overview_indep", seq: 1 },
-    { t: 0, type: "SEND", reqId: 2, kind: "create" },
-    { t: 0, type: "REL", reqId: 2, kind: "create", status: 201, invId: "inv_10_2", openBeforeCreate: ["inv_10_1"], cardIdAfter: "inv_10_2", phaseAfter: "open" },
-    { t: 5000, type: "SEND", reqId: 3, kind: "status_poll", invId: "inv_10_2", seq: 3 },
-    { t: 5000, type: "REL", reqId: 3, kind: "status_poll", status: 200, invId: "inv_10_2", invStatus: "approved", cardIdAfter: "inv_10_2", phaseAfter: "verifying" },
-    // Notice reqId 1 was sent BEFORE reqId 3 (not a real post-approval overview_verify!)
-    { t: 5000, type: "REL", reqId: 1, kind: "overview_indep", status: 200, seq: 1, activeId: "inv_10_1", justDone: false, cardIdAfter: "inv_10_2", phaseAfter: "verifying", walletVerifiedAfter: true },
-  ];
-  const neg2 = detectChainsAndSignatures(seed10LikeEvents);
-  if (neg2.hits.p11 !== false) failSummary("CHAIN_NEG_P11", "Negative test failed: seed-10 pattern (overview sent before B approved) matched P1.1!");
-
-  console.log("PASS [CHAIN-DETECTOR-NEGATIVE]: seed-123 pattern != P1.3 and seed-10 pattern != P1.1.");
+  console.log("PASS [CHAIN-DETECTOR-NEGATIVE]: P1.1 verify-before-approve, P1.1 post-before-approve, P1.1 post-between-approve-done, and P1.3 seed-123 all rejected.");
 }
 
 // ---------------------------------------------------------------------------
@@ -1433,6 +1506,10 @@ async function runRandomSeed(seed, { code = billingJs } = {}) {
   if (h.ref.invoice && !h.ref.createUnknown && h.ref.notice !== "not_found") {
     if (h.ref.phase !== "done" || !h.ref.walletVerified) h.failCheck("I9_CONVERGE", `seed=${seed}: failed to converge`);
   }
+  // 15 §2.3: Restore independent end-of-convergence DOM check (F0:918)
+  const finalKey = `FINAL_CONVERGE:${seed}`;
+  h.recordEvent(finalKey);
+  h.assertDomMatchesRef("FINAL_CONVERGE", finalKey, `final_converge#${seed}`);
   h.verifyAllCheckPoints(`random#${seed}`);
   return detectChainsAndSignatures(h.traceEvents);
 }
@@ -1477,6 +1554,7 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
     await h.drainReq(trialHist, { forceStatus: 200 });
     const postOv = h.pendingNet.find(r => r.kind === "overview_indep");
     await h.drainReq(postOv, { forceStatus: 200 });
+    if (variantIdx === 0 && invA.status !== "pending") h.failCheck("P11_V0_A_PENDING", `seed=${seed}: v0 expects A to remain pending, got ${invA.status}`);
     if (h.getEl("invTransferCodeDisplay").textContent !== invB.transfer_code) h.failCheck("P11_CARD", "Card switched away from B");
   }
 
@@ -1545,21 +1623,36 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
     }
 
     await h.drainReq(newerOv, { forceStatus: 503 });
+    // 15 §2.2: Independent constant checks ("—", "—", "145" = 45 + 100, strictly 1 toast) — NOT read from server.topupCredits!
+    if (h.getEl("topupCreditRemain").textContent !== "—") h.failCheck("P13_BAL_503", `seed=${seed}: expected "—" after newer 503, got "${h.getEl("topupCreditRemain").textContent}"`);
 
     if (variantIdx === 4) {
       await h.userRetryOverview(); // SEND(rec) BEFORE releasing olderOv!
       const recOv = h.pendingNet.find(r => r.kind === "overview_indep" && r.id !== olderOv.id);
       await h.drainReq(olderOv, { forceStatus: 200 }); // discarded!
+      if (h.getEl("topupCreditRemain").textContent !== "—") h.failCheck("P13_BAL_STALE", `seed=${seed}: expected "—" after discarded older 200, got "${h.getEl("topupCreditRemain").textContent}"`);
       await h.drainReq(recOv, { forceStatus: 200 }); // recovers!
     } else {
       await h.drainReq(olderOv, { forceStatus: 200 }); // discarded!
+      if (h.getEl("topupCreditRemain").textContent !== "—") h.failCheck("P13_BAL_STALE", `seed=${seed}: expected "—" after discarded older 200, got "${h.getEl("topupCreditRemain").textContent}"`);
       await h.userRetryOverview();
       await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+    }
+    if (h.getEl("topupCreditRemain").textContent !== "145") {
+      h.failCheck("P13_BAL_RECOVERED", `seed=${seed}: expected independent balance "145" (45+100), got "${h.getEl("topupCreditRemain").textContent}"`);
+    }
+    if (h.toasts.filter(t => t.type === "success").length !== 1) {
+      h.failCheck("I6_TOAST", `seed=${seed}: expected strictly 1 success toast at end of P1.3`);
     }
   }
 
   if (chainKey === "p14") {
-    // 5 genuinely distinct schedules for P1.4 (with restored 38d40d0 pollHtml & 1 in-flight B check!)
+    // 15 §1.4: ALL 5 schedules have: post-503 tick while B held (<10s, 0 extra GETs) -> release B -> next tick fires GET status(B)!
+    // v=0: baseline
+    // v=1: extra tick while create B in flight (0 GETs)
+    // v=2: drain initHist between SEND stB and REL stA 503
+    // v=3: drain initHist between REL stA 503 and post-503 tick (held B)
+    // v=4: drain initHist between post-503 tick (held B) and REL stB 200
     await h.drainReq(initOv, { forceStatus: 200 });
     await h.advanceClock(5000);
     const stA = h.pendingNet.find(r => r.kind === "status_poll");
@@ -1569,8 +1662,7 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
     await h.drainReq(crB, { forceStatus: 201 });
     const invB = h.server.invoices[1];
     const stB = h.pendingNet.find(r => r.kind === "status_poll" && r.id !== stA.id);
-    if (variantIdx === 2) await h.advanceClock(5000); // tick while status(B) in flight (<10s) -> 0 extra GETs
-    if (variantIdx === 3 && !initHist.settled) await h.drainReq(initHist, { forceStatus: 200 });
+    if (variantIdx === 2 && !initHist.settled) await h.drainReq(initHist, { forceStatus: 200 });
 
     const pollHtmlBefore = h.getEl("invPollingStatus").innerHTML;
     await h.drainReq(stA, { forceStatus: 503 });
@@ -1581,10 +1673,16 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
     if (inflightB.length !== 1) {
       h.failCheck("I8_INFLIGHT_COUNT", `seed=${seed}: expected strictly 1 in-flight status(B), got ${inflightB.length}`);
     }
-    if (variantIdx === 4) await h.advanceClock(5000); // tick while B still in-flight after A failed -> 0 extra GETs
+    if (variantIdx === 3 && !initHist.settled) await h.drainReq(initHist, { forceStatus: 200 });
+    // Post-503 tick while B is still in-flight (<10s) -> MUST fire 0 extra GETs!
+    await h.advanceClock(5000);
+    if (variantIdx === 4) {
+      const createHist = h.pendingNet.find(r => r.kind === "history");
+      if (createHist) await h.drainReq(createHist, { forceStatus: 200 });
+    }
     await h.drainReq(stB, { forceStatus: 200 });
-    // Verify next poll tick for B fires cleanly!
-    if (variantIdx === 0) await h.advanceClock(5000);
+    // Next tick after B released -> MUST fire next GET status(B)!
+    await h.advanceClock(5000);
   }
 
   h.verifyAllCheckPoints(`directed_${chainKey}_v${variantIdx}#${seed}`);
@@ -1886,6 +1984,52 @@ const forcedScenarios = {
     if (h.getEl("invQrImage").src !== invB.qr_url) h.failCheck("I1_QR", "QR of B must be shown after open");
     h.verifyAllCheckPoints("FORCED-createUnknownThenOpen");
   },
+
+  // [FORCED-SEED485-RANK-DOWNGRADE] (15 §2.1): fixed schedule reproducing old seed 485 (manual_review then lower-rank customer_reported, then approved->done)
+  async seed485RankDowngrade(code) {
+    const h = createHarness(485, { code });
+    await h.initFlush();
+    const invA = h.server.invoices[0];
+    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+    await h.advanceClock(5000);
+    const stA = h.pendingNet.find(r => r.kind === "status_poll");
+    await h.userReport();
+    const rpA = h.pendingNet.find(r => r.kind === "report");
+    h.server.flagManualReview(invA.id);
+    await h.drainReq(stA, { forceStatus: 200 }); // card transitions to manual_review (rank 2)
+    await h.drainReq(rpA, { forceStatus: 200, forceInvoice: { ...invA, status: "customer_reported" } }); // lower rank 1 -> MUST be ignored!
+    h.server.approve(invA.id);
+    await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_verify"), { forceStatus: 200 });
+    if (h.ref.phase !== "done" || h.getEl("topupCreditRemain").textContent !== "145") {
+      h.failCheck("SEED485_FINAL", `seed=485 fixed schedule must converge to done/145`);
+    }
+    h.verifyAllCheckPoints("FORCED-seed485RankDowngrade");
+  },
+
+  // [FORCED-POLL-STOPPED-REPORT-NO-POLL] (15 §4.1 X12): trigger reportPaid while poll_stopped -> MUST send 0 status GETs before Retry Poll!
+  async pollStoppedReportNoPoll(code) {
+    const h = createHarness(9017, { code });
+    await h.initFlush();
+    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+    for (let fail = 1; fail <= 20; fail++) {
+      await h.advanceClock(fail <= 6 ? 5000 : 30000);
+      await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 503 });
+    }
+    if (h.ref.notice !== "poll_stopped") h.failCheck("X12_NOT_STOPPED", "Expected poll_stopped after 20 fails");
+    const statusSendsBefore = h.traceEvents.filter(e => e.type === "SEND" && e.kind === "status_poll").length;
+    await h.userReport();
+    await h.drainReq(h.pendingNet.find(r => r.kind === "report"), { networkError: true });
+    const statusSendsAfter = h.traceEvents.filter(e => e.type === "SEND" && e.kind === "status_poll").length;
+    if (statusSendsAfter !== statusSendsBefore) {
+      h.failCheck("X12_POLL_WHILE_STOPPED", `Expected 0 status GETs while poll_stopped, got ${statusSendsAfter - statusSendsBefore}`);
+    }
+    await h.userRetryPoll();
+    await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 200 });
+    h.verifyAllCheckPoints("FORCED-pollStoppedReportNoPoll");
+  },
 };
 
 // Run all [FORCED] scenarios on original B
@@ -2042,6 +2186,18 @@ const MUTATION_TABLE = [
     caseName: "FORCED-notFoundNoPollAfter400", run: (c) => forcedScenarios.notFoundNoPollAfter400(c),
   },
   {
+    name: "poll_stopped_bypass", line: "B:843", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
+    target: "            view.notice === 'poll_stopped' ||",
+    replacement: "            false ||",
+    caseName: "FORCED-pollStoppedReportNoPoll", run: (c) => forcedScenarios.pollStoppedReportNoPoll(c),
+  },
+  {
+    name: "poll_sec_display_999", line: "B:712", suite: "F", expectedCode: "NOTICE_MISMATCH",
+    target: "        const sec = Math.round(desiredPollIntervalMs() / 1000);",
+    replacement: "        const sec = 999;",
+    caseName: "FORCED-m6Backoff", run: (c) => forcedScenarios.m6Backoff(c),
+  },
+  {
     name: "open_keep_create_unknown", line: "B:212", suite: "F", expectedCode: "CREATE_UNKNOWN_BANNER",
     target: "            if (!view.invoice || view.invoice.id !== invoice.id) {\n                placeInvoice(invoice);\n                view.createdInSession = true;\n                view.createUnknown = false;",
     replacement: "            if (!view.invoice || view.invoice.id !== invoice.id) {\n                placeInvoice(invoice);\n                view.createdInSession = true;",
@@ -2090,13 +2246,22 @@ const MUTATION_TABLE = [
     caseName: "FORCED-rankDowngrade", run: (c) => forcedScenarios.rankDowngrade(c),
   },
   {
+    name: "rank_downgrade_seed485", line: "B:244", suite: "F", expectedCode: "PILL_MISMATCH",
+    target: "        if (newRank < curRank) {",
+    replacement: "        if (false && newRank < curRank) {",
+    caseName: "FORCED-seed485RankDowngrade(485)", run: (c) => forcedScenarios.seed485RankDowngrade(c),
+  },
+  {
     name: "rank_downgrade_random", line: "B:244", suite: "F", expectedCode: "PILL_MISMATCH",
     target: "        if (newRank < curRank) {",
     replacement: "        if (false && newRank < curRank) {",
-    caseName: "random(1..520)",
+    caseName: "random(dynamic)",
     skipOriginalCheck: true, // already verified across all 520 seeds above
-    run: async (c) => {
-      for (let s = 1; s <= RANDOM_SEEDS; s++) await runRandomSeed(s, { code: c });
+    run: async (c, ctx) => {
+      for (let s = 1; s <= RANDOM_SEEDS; s++) {
+        ctx.caughtCase = `random#${s}`;
+        await runRandomSeed(s, { code: c });
+      }
     },
   },
   {
@@ -2141,11 +2306,12 @@ console.log("\n=== MUTATION VERIFICATION TABLE (F) ===");
 console.log("| Tên | Vị trí B | Bộ bắt | Mã mong đợi | Mã thực nhận | Ca/Hạt giống bắt |");
 console.log("| --- | --- | --- | --- | --- | --- |");
 for (const m of MUTATION_TABLE) {
-  if (!m.skipOriginalCheck) await m.run(billingJs);
+  const ctx = { caughtCase: m.caseName };
+  if (!m.skipOriginalCheck) await m.run(billingJs, ctx);
   const mutated = mutateBillingJs(billingJs, m.target, m.replacement);
   let actualErr = null;
   try {
-    await m.run(mutated);
+    await m.run(mutated, ctx);
   } catch (err) {
     actualErr = err;
   }
@@ -2155,6 +2321,6 @@ for (const m of MUTATION_TABLE) {
   if (actualErr.checkCode !== m.expectedCode) {
     throw new Error(`Mutation [${m.name}] expected checkCode=${m.expectedCode}, got ${actualErr.checkCode}: ${actualErr.message}`);
   }
-  console.log(`| ${m.name} | ${m.line} | ${m.suite} | ${m.expectedCode} | ${actualErr.checkCode} | ${m.caseName} |`);
+  console.log(`| ${m.name} | ${m.line} | ${m.suite} | ${m.expectedCode} | ${actualErr.checkCode} | ${ctx.caughtCase} |`);
 }
 console.log(`\nALL HARDENED FUZZ, FORCED, SELF-CHECK & ${MUTATION_TABLE.length}-MUTATION TESTS PASSED!`);
