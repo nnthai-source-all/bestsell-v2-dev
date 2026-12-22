@@ -62,14 +62,22 @@ for (const url of sampleUrls) {
 
 console.log('\n--- [2. KIỂM THỬ GIAO DIỆN & VĂN BẢN (CHÍNH TẢ & QUY ĐỊNH CHỦ DỰ ÁN)] ---');
 const pricingHtml = fs.readFileSync('saas-ui/pricing.html', 'utf-8');
+const planDataJs = fs.readFileSync('saas-ui/js/plan-data.js', 'utf-8');
 const pricingJs = fs.readFileSync('saas-ui/js/pricing-page.js', 'utf-8');
 const billingHtml = fs.readFileSync('saas-ui/billing.html', 'utf-8');
 const billingJs = fs.readFileSync('saas-ui/js/billing-page.js', 'utf-8');
 const commerceHtml = fs.readFileSync('saas-ui/commerce.html', 'utf-8');
 const workerCode = fs.readFileSync('worker/index.js', 'utf-8');
 
+const planSandbox = { globalThis: {} };
+planSandbox.globalThis = planSandbox;
+vm.runInNewContext(planDataJs, planSandbox, { filename: 'saas-ui/js/plan-data.js' });
+const trialPlan = planSandbox.BestSellPlanData.byId('trial');
+const starterPlan = planSandbox.BestSellPlanData.byId('starter');
+
 // Quy định cấm Title Case "Gói Khởi Nghiệp":
 assert.ok(!pricingHtml.includes('Gói Khởi Nghiệp'), 'Không được viết hoa Title Case "Gói Khởi Nghiệp" trong pricing.html');
+assert.ok(!planDataJs.includes('Gói Khởi Nghiệp'), 'Không được viết hoa Title Case "Gói Khởi Nghiệp" trong plan-data.js');
 assert.ok(!pricingJs.includes('Gói Khởi Nghiệp'), 'Không được viết hoa Title Case "Gói Khởi Nghiệp" trong pricing-page.js');
 assert.ok(!billingHtml.includes('Gói Khởi Nghiệp'), 'Không được viết hoa Title Case "Gói Khởi Nghiệp" trong billing.html');
 assert.ok(!billingJs.includes('Gói Khởi Nghiệp'), 'Không được viết hoa Title Case "Gói Khởi Nghiệp" trong billing-page.js');
@@ -78,6 +86,7 @@ console.log('  ✓ Quy chuẩn chữ viết thường "Gói khởi nghiệp" (se
 
 // Quy định cấm cụm từ "1 website bán hàng chính thức":
 assert.ok(!pricingHtml.includes('1 website bán hàng chính thức'), 'Cấm dùng cụm từ "1 website bán hàng chính thức"');
+assert.ok(!planDataJs.includes('1 website bán hàng chính thức'), 'Cấm dùng cụm từ "1 website bán hàng chính thức" trong plan-data.js');
 assert.ok(!pricingJs.includes('1 website bán hàng chính thức'), 'Cấm dùng cụm từ "1 website bán hàng chính thức"');
 console.log('  ✓ Loại bỏ cụm từ "1 website bán hàng chính thức" -> ĐẠT');
 
@@ -85,9 +94,9 @@ console.log('  ✓ Loại bỏ cụm từ "1 website bán hàng chính thức" -
 assert.ok(!pricingHtml.includes('chưa hỗ trợ tên miền riêng'), 'Cấm dùng cụm từ "chưa hỗ trợ tên miền riêng" trong pricing.html');
 console.log('  ✓ Loại bỏ cụm từ "chưa hỗ trợ tên miền riêng" khỏi pricing.html -> ĐẠT');
 
-// Quyền tên miền trên bảng giá và thư kích hoạt phải khớp danh mục mới.
-assert.ok(pricingJs.includes('1 website với đường dẫn mặc định'));
-assert.ok(pricingJs.includes('3 website và 3 tên miền phụ'));
+// Quyền tên miền trên bảng giá và thư kích hoạt phải khớp danh mục mới (đọc từ plan-data.js theo id).
+assert.ok(trialPlan && trialPlan.items.includes('1 website với đường dẫn mặc định'), 'Gói trial phải có quyền "1 website với đường dẫn mặc định"');
+assert.ok(starterPlan && starterPlan.items.includes('3 website và 3 tên miền phụ'), 'Gói starter phải có quyền "3 website và 3 tên miền phụ"');
 assert.ok(workerCode.includes('Gói Starter cho phép dùng tối đa 3 tên miền phụ.'));
 console.log('  ✓ Quyền tên miền của gói khởi nghiệp và Starter khớp trên bảng giá và email');
 

@@ -4,11 +4,26 @@
    ========================================================================== */
 
 (function () {
-    // Initialize Theme Tokens from localStorage
+    function safeGetStorage(key, fallback) {
+        try {
+            const v = localStorage.getItem(key);
+            return v === null ? fallback : v;
+        } catch {
+            return fallback;
+        }
+    }
+    function safeSetStorage(key, val) {
+        try {
+            localStorage.setItem(key, val);
+            return true;
+        } catch {
+            return false;
+        }
+    }
     function initThemeFromStorage() {
-        const savedAccent = localStorage.getItem('bestsell_theme_accent') || 'blue';
-        const savedFont = localStorage.getItem('bestsell_theme_font') || 'sans';
-        const savedStyle = localStorage.getItem('bestsell_theme_style') || 'minimal';
+        const savedAccent = safeGetStorage('bestsell_theme_accent', 'blue');
+        const savedFont = safeGetStorage('bestsell_theme_font', 'sans');
+        const savedStyle = safeGetStorage('bestsell_theme_style', 'minimal');
         document.documentElement.setAttribute('data-accent', savedAccent);
         document.documentElement.setAttribute('data-font', savedFont);
         document.documentElement.setAttribute('data-style', savedStyle);
@@ -17,21 +32,21 @@
 
     window.setThemeAccent = function (accent, btn) {
         document.documentElement.setAttribute('data-accent', accent);
-        localStorage.setItem('bestsell_theme_accent', accent);
+        safeSetStorage('bestsell_theme_accent', accent);
         document.querySelectorAll('.theme-swatch').forEach(s => s.classList.remove('active'));
         if (btn) btn.classList.add('active');
     };
 
     window.setThemeFont = function (font, btn) {
         document.documentElement.setAttribute('data-font', font);
-        localStorage.setItem('bestsell_theme_font', font);
+        safeSetStorage('bestsell_theme_font', font);
         document.querySelectorAll('[data-fg="font"]').forEach(c => c.classList.remove('active'));
         if (btn) btn.classList.add('active');
     };
 
     window.setThemeStyle = function (style, btn) {
         document.documentElement.setAttribute('data-style', style);
-        localStorage.setItem('bestsell_theme_style', style);
+        safeSetStorage('bestsell_theme_style', style);
         document.querySelectorAll('[data-fg="style"]').forEach(c => c.classList.remove('active'));
         if (btn) btn.classList.add('active');
     };
@@ -107,7 +122,6 @@
                                 <a href="index.html" class="brand-mark">
                                     <span class="brand-logo-box brand-logo-box--img"><img src="assets/bestsell-icon.png" alt="bestsell.vn" class="brand-logo-img"></span>
                                     <span>bestsell.vn</span>
-                                    <span class="brand-tag hide-mobile">All-in-One</span>
                                 </a>
                             </div>
                             ${document.body.classList.contains('home-redesign') ? `<nav class="home-compact-nav" aria-label="Primary navigation">${linksHtml}</nav>` : ''}
@@ -133,7 +147,6 @@
                     <div class="pub-header-row-nav">
                         <div class="container pub-nav-row-inner">
                             <nav class="pub-nav" aria-label="Primary navigation">${linksHtml}</nav>
-                            <span class="pill pill-proto hide-mobile" style="font-size:0.7rem;"><i class="fa-solid fa-flask"></i> Theme A Precision Zinc</span>
                         </div>
                     </div>
 
@@ -255,7 +268,7 @@
                         </div>
                         <div class="footer-bottom">
                             <span data-i18n="footer_note"></span>
-                            <span class="mono">bestsell.vn • Theme A Precision Zinc</span>
+                            <span class="mono">bestsell.vn</span>
                         </div>
                     </div>
                 </footer>
@@ -457,11 +470,25 @@
     };
 
     async function hydratePublicAuthBadge() {
+        const emit = (state) => {
+            window.BestSellPublicAuthState = state;
+            window.dispatchEvent(new CustomEvent('bestsell:publicauth', { detail: state }));
+        };
         try {
             const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
-            if (!res.ok) return;
+            if (res.status === 401) {
+                emit({ status: 'unauthenticated', adminHref: null });
+                return;
+            }
+            if (!res.ok) {
+                emit({ status: 'error', adminHref: null });
+                return;
+            }
             const data = await res.json();
-            if (!data?.authenticated || !data.user) return;
+            if (!data?.authenticated || !data.user) {
+                emit({ status: 'unauthenticated', adminHref: null });
+                return;
+            }
             window.BestSellLiveAuth = data;
             const label = data.user.alias || data.user.name || data.user.email;
             const isPlatformAdmin = data.user.platformRole === 'platform_admin' || data.user.role === 'platform_admin';
@@ -473,7 +500,10 @@
                 el.removeAttribute('data-i18n');
                 el.innerHTML = `<i class="fa-solid fa-user-check" style="color:#059669;"></i> ${escShell(label.slice(0, 22))}`;
             });
-        } catch {}
+            emit({ status: 'authenticated', adminHref: href, isPlatformAdmin });
+        } catch {
+            emit({ status: 'error', adminHref: null });
+        }
     }
 
     async function hydrateWorkspaceLiveAuth(isPlatform) {

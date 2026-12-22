@@ -4,18 +4,15 @@
     const billing = Boolean(document.getElementById('selectPlanToPay'));
     if (!billing) window.renderPublicShell('pricing');
 
-    const plans = [
-        { id: 'trial', name: 'Khởi nghiệp', price: 0, badge: 'Dùng thử', items: ['1 website với đường dẫn mặc định', '1 chủ shop', '300 ảnh chuẩn web', '200 AI Credits một lần'] },
-        { id: 'starter', name: 'Starter', price: 199000, badge: 'Cho shop mới', items: ['3 website và 3 tên miền phụ', '2 nhân sự', '1.000 ảnh chuẩn web', '100 AI Credits mỗi tháng'] },
-        { id: 'pro_agency', name: 'Pro', price: 399000, badge: 'Cho nhóm bán hàng', featured: true, items: ['5 website, tối đa 5 tên miền riêng', '5 nhân sự', '3.500 ảnh chuẩn web', '300 AI Credits mỗi tháng'] },
-        { id: 'enterprise', name: 'Enterprise', price: 999000, badge: 'Cho chuỗi cửa hàng', items: ['10 website, tối đa 10 tên miền riêng', '15 nhân sự', '10.000 ảnh chuẩn web', '1.000 AI Credits mỗi tháng'] },
-    ];
+    const plans = (window.BestSellPlanData && Array.isArray(window.BestSellPlanData.plans))
+        ? window.BestSellPlanData.plans
+        : [];
 
     function renderPlans() {
         document.getElementById('plansGrid').innerHTML = plans.map(plan => {
             const trial = plan.id === 'trial';
             const price = plan.price;
-            const cycleText = trial ? '3 tháng, kích hoạt một lần' : '12 tháng';
+            const cycleText = plan.cycle || (trial ? '3 tháng, kích hoạt một lần' : '12 tháng');
             const label = trial ? 'Kích hoạt gói khởi nghiệp (0đ)' : 'Chọn gói ' + plan.name;
             const href = trial ? 'billing.html#trialOffer' : 'billing.html?plan=' + plan.id + '#gia-han';
             let action = '<a class="btn ' + (plan.featured ? 'btn-primary' : 'btn-secondary') + ' btn-sm" href="' + href + '">' + label + '</a>';

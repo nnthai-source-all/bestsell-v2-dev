@@ -50,48 +50,42 @@ window.BestSellI18n = {
             wallet_topup_label: 'Credits mua thêm',
 
             // Footer
-            footer_tagline: 'Nền tảng SaaS All-in-One cho phép doanh nghiệp khởi tạo, vận hành và mở rộng website bán hàng đa kênh bằng AI.',
-            footer_col_product: 'Nền tảng SaaS',
+            footer_tagline: 'bestsell.vn: làm website bán hàng cho tiệm nhỏ và doanh nghiệp.',
+            footer_col_product: 'Sản phẩm',
             footer_col_demos: 'Demo theo ngành',
             footer_demo_solaris: 'Bất động sản đa dự án',
             footer_col_admin: 'Hệ thống quản trị',
             footer_col_resources: 'Tài nguyên & Hỗ trợ',
-            footer_note: 'Bản thiết kế giao diện đa trang BestSell V2+ (Theme A – Precision Zinc). Chỉ phục vụ xem trước và thẩm định kiến trúc; chưa kết nối thanh toán thật hoặc dữ liệu production.',
+            footer_note: '',
 
-            // Home Hero
-            hero_eyebrow: 'Nền tảng website và bán hàng tích hợp AI',
-            hero_title: 'Website chuyên nghiệp. Bán hàng liền mạch.',
-            hero_desc: 'BestSell giúp doanh nghiệp thiết kế website với AI, quản lý sản phẩm và theo dõi đơn hàng trên cùng một nền tảng.',
-            hero_cta_primary: 'Tạo website bằng AI',
-            hero_cta_secondary: 'Xem demo theo ngành',
-            hero_prompt_label: 'Mô tả website bạn muốn tạo',
-            hero_prompt_btn: 'Tạo từ mô tả',
-            home_check_demos: '8 bộ demo ngành nghề (4 mẫu BĐS)',
-            home_check_lang: 'Hỗ trợ tiếng Việt & tiếng Anh',
-            home_check_pay: 'Tiền bán hàng về thẳng tài khoản shop',
-            home_studio_preview: 'Minh họa website bán cà phê',
-            home_lower_services: 'Từ thiết kế website đến quản lý đơn hàng',
-            home_lower_services_intro: 'Các công cụ bạn cần để đưa sản phẩm lên website, tiếp cận khách hàng và vận hành cửa hàng.',
-            home_lower_design: 'Tạo website theo ngành',
-            home_lower_design_body: 'Mô tả doanh nghiệp để AI đề xuất bố cục. Sau đó, tùy chỉnh từng trang theo nhận diện của bạn.',
-            home_lower_design_cta: 'Mở AI Builder',
-            home_lower_content: 'Viết nội dung bán hàng',
-            home_lower_content_body: 'Soạn mô tả sản phẩm, tối ưu nội dung cho tìm kiếm và chuẩn bị bản tiếng Anh cho khách hàng quốc tế.',
-            home_lower_content_cta: 'Khám phá AI Studio',
-            home_lower_operations: 'Quản lý bán hàng tập trung',
-            home_lower_operations_body: 'Quản lý sản phẩm, theo dõi tồn kho và xử lý đơn hàng từ một không gian làm việc.',
-            home_lower_operations_cta: 'Xem công cụ bán hàng',
-            home_lower_demos: 'Tìm mẫu website phù hợp với ngành của bạn',
-            home_lower_demos_intro: 'Lọc theo lĩnh vực để xem các website mẫu hoặc mở AI Builder với mô tả có sẵn.',
-            home_lower_case_intro: 'Câu chuyện khách hàng',
-            home_lower_case: 'SDVICO đưa danh mục thiết bị hàng hải lên web',
-            home_lower_case_body: 'Website giúp khách hàng tìm hiểu năm dòng thiết bị hàng hải và vệ tinh, rồi gửi yêu cầu báo giá trực tiếp.',
-            home_lower_case_cta: 'Xem câu chuyện khách hàng',
-            home_lower_next: 'Bắt đầu với website của bạn',
-            home_lower_start: 'Tạo website bằng AI',
-            home_features_desc: 'Thiết kế website, soạn nội dung bán hàng, tối ưu tìm kiếm và hỗ trợ khách hàng ngay trong BestSell.',
-            home_features_title: 'AI cho từng bước vận hành',
-            home_prompt_example: 'Ví dụ: Website bán cà phê rang xay',
+            // Home Hero & Sections
+            nav_look_switch: 'Đổi giao diện',
+            hero_eyebrow: 'bestsell.vn · website bán hàng',
+            hero_title: 'Tạo website bán hàng 0 đồng.',
+            hero_desc: 'Dùng 3 tháng với đường dẫn mặc định. Mỗi cửa hàng đủ điều kiện kích hoạt một lần. Để dùng tiếp, xem các gói trả phí.',
+            hero_cta_primary: 'Tạo website 0 đồng',
+            hero_cta_admin: 'Vào trang quản trị',
+            hero_cta_check: 'Xem điều kiện',
+            hero_cta_secondary: 'Xem cửa hàng mẫu',
+            home_studio_preview: 'Ảnh minh họa từ website mẫu',
+            home_steps_title: 'Ba bước mở cửa hàng',
+            home_step1_title: 'Đăng ký và kích hoạt gói 0 đồng',
+            home_step1_body: 'Tạo tài khoản chủ shop, rồi kích hoạt gói khởi nghiệp ở trang thanh toán.',
+            home_step2_title: 'Dựng trang và đăng sản phẩm',
+            home_step2_body: 'Chọn ngành để có sẵn bố cục. Nhập tên, giá, ảnh và mô tả cho từng sản phẩm.',
+            home_step3_title: 'Nhận đơn',
+            home_step3_body: 'Khách đặt hàng trên trang. Khách có thể chuyển khoản vào tài khoản cửa hàng khi bạn thiết lập tài khoản ngân hàng và bật VietQR. Đơn và tồn kho xem ở cùng một chỗ.',
+            home_sdvico_label: 'Website mẫu',
+            home_sdvico_title: 'Xem thông số của năm mẫu thiết bị hàng hải SDVICO.',
+            home_sdvico_cta: 'Mở website mẫu',
+            home_samples_title: 'Xem thử vài website mẫu',
+            home_samples_desc: 'Mở ra và bấm thử như khách.',
+            home_samples_all: 'Xem tất cả mẫu',
+            home_pricing_title: 'Bảng giá theo năm',
+            home_pricing_cta: 'Xem bảng giá',
+            home_pricing_subdomain: 'Từ gói Starter, có thể chọn địa chỉ dạng tenshop.bestsell.vn cho dự án bất động sản nếu tên còn trống và được phép dùng.',
+            home_bottom_title: 'Bắt đầu tạo website',
+            home_demo_open: 'Mở website mẫu',
             home_demo_unavailable: 'Chỉ xem giới thiệu · Chưa có demo'
         },
 
@@ -133,59 +127,63 @@ window.BestSellI18n = {
             wallet_topup_label: 'Top-up credits',
 
             // Footer
-            footer_tagline: 'All-in-One multi-tenant SaaS platform enabling businesses to create, operate, and scale AI-powered websites and storefronts.',
-            footer_col_product: 'SaaS Platform',
+            footer_tagline: 'bestsell.vn: online storefront websites for small shops and businesses.',
+            footer_col_product: 'Product',
             footer_col_demos: 'Industry demos',
             footer_demo_solaris: 'Multi-project real estate',
             footer_col_admin: 'Admin Portals',
             footer_col_resources: 'Docs & Support',
-            footer_note: 'BestSell V2+ Multi-page SaaS UI Design (Theme A – Precision Zinc). Preview & architecture review build only; no live payments or production DB writes.',
+            footer_note: '',
 
-            // Home Hero
-            hero_eyebrow: 'An AI-powered website and commerce platform',
-            hero_title: 'Build a professional website. Sell with confidence.',
-            hero_desc: 'BestSell helps businesses design websites with AI, manage products, and track orders in one place.',
-            hero_cta_primary: 'Create a website with AI',
-            hero_cta_secondary: 'Browse demos by industry',
-            hero_prompt_label: 'Describe the website you want to build',
-            hero_prompt_btn: 'Build from your description',
-            home_check_demos: '8 industry demos (4 real estate templates)',
-            home_check_lang: 'Vietnamese and English support',
-            home_check_pay: 'Sales proceeds go directly to your store account',
-            home_studio_preview: 'Illustration of an online coffee store',
-            home_lower_services: 'From website design to order management',
-            home_lower_services_intro: 'Tools to put your products online, reach customers, and run your store.',
-            home_lower_design: 'Build a website for your industry',
-            home_lower_design_body: 'Describe your business to get a suggested layout, then customize each page to match your brand.',
-            home_lower_design_cta: 'Open AI Builder',
-            home_lower_content: 'Write sales content',
-            home_lower_content_body: 'Write product descriptions, refine content for search, and prepare English copy for international customers.',
-            home_lower_content_cta: 'Explore AI Studio',
-            home_lower_operations: 'Manage sales in one place',
-            home_lower_operations_body: 'Manage products, monitor inventory, and handle orders from one workspace.',
-            home_lower_operations_cta: 'Explore sales tools',
-            home_lower_demos: 'Find a website template for your industry',
-            home_lower_demos_intro: 'Filter by industry to see sample sites or open AI Builder with a ready-to-use prompt.',
-            home_lower_case_intro: 'Customer story',
-            home_lower_case: 'SDVICO brings its marine equipment catalog online',
-            home_lower_case_body: 'Customers can browse five marine and satellite equipment lines and request a quote online.',
-            home_lower_case_cta: 'Explore customer stories',
-            home_lower_next: 'Start building your website',
-            home_lower_start: 'Create a website with AI',
-            home_features_desc: 'Design your website, write sales content, improve search visibility, and support customers in BestSell.',
-            home_features_title: 'AI for every stage of your business',
-            home_prompt_example: 'Example: An online store for specialty coffee',
+            // Home Hero & Sections
+            nav_look_switch: 'Switch look',
+            hero_eyebrow: 'bestsell.vn · online storefronts',
+            hero_title: 'Create an online store for 0 VND.',
+            hero_desc: 'Use for 3 months with a default URL. Each eligible store can activate once. To continue, view paid plans.',
+            hero_cta_primary: 'Create a 0 VND website',
+            hero_cta_admin: 'Open dashboard',
+            hero_cta_check: 'View eligibility',
+            hero_cta_secondary: 'View sample store',
+            home_studio_preview: 'Illustration from a sample store',
+            home_steps_title: 'Three steps to open your store',
+            home_step1_title: 'Sign up and activate the 0 VND plan',
+            home_step1_body: 'Create a store owner account, then activate the starter trial on the billing page.',
+            home_step2_title: 'Build pages and list products',
+            home_step2_body: 'Pick an industry for a ready layout. Add names, prices, photos, and descriptions for each product.',
+            home_step3_title: 'Receive orders',
+            home_step3_body: 'Customers place orders on your site. They can transfer to your store account once you set up your bank account and enable VietQR. Orders and inventory stay in one place.',
+            home_sdvico_label: 'Sample website',
+            home_sdvico_title: 'Browse specifications for five SDVICO marine equipment models.',
+            home_sdvico_cta: 'Open sample website',
+            home_samples_title: 'Try a few sample websites',
+            home_samples_desc: 'Open them and click through like a customer.',
+            home_samples_all: 'View all templates',
+            home_pricing_title: 'Annual pricing',
+            home_pricing_cta: 'View pricing',
+            home_pricing_subdomain: 'Starting from Starter, you can choose a tenshop.bestsell.vn address for real estate projects when the name is available and eligible.',
+            home_bottom_title: 'Start building your website',
+            home_demo_open: 'Open sample website',
             home_demo_unavailable: 'Overview only · No demo available'
         }
     },
 
+    _memLang: null,
+
     getLang() {
-        return localStorage.getItem('bestsell_ui_lang') || 'vi';
+        if (this._memLang && this.dict[this._memLang]) return this._memLang;
+        try {
+            const saved = localStorage.getItem('bestsell_ui_lang');
+            if (saved && this.dict[saved]) return saved;
+        } catch {}
+        return 'vi';
     },
 
     setLang(lang) {
         if (!this.dict[lang]) return;
-        localStorage.setItem('bestsell_ui_lang', lang);
+        this._memLang = lang;
+        try {
+            localStorage.setItem('bestsell_ui_lang', lang);
+        } catch {}
         document.documentElement.lang = lang;
         this.applyTranslations();
         window.dispatchEvent(new CustomEvent('bestsell:langchange', { detail: { lang } }));

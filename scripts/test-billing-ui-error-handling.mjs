@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 
 const ROOT = resolve(process.argv[2] || process.cwd());
 const billingHtml = readFileSync(join(ROOT, "saas-ui/billing.html"), "utf8");
+const pricingHtml = readFileSync(join(ROOT, "saas-ui/pricing.html"), "utf8");
+const indexHtml = readFileSync(join(ROOT, "saas-ui/index.html"), "utf8");
+const planDataJs = readFileSync(join(ROOT, "saas-ui/js/plan-data.js"), "utf8");
 const pricingJs = readFileSync(join(ROOT, "saas-ui/js/pricing-page.js"), "utf8");
 const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8");
+const { PLAN_CATALOG, annualOffers } = await import(pathToFileURL(join(ROOT, "worker/shared/plan-catalog.js")).href);
 
 // ---------------------------------------------------------------------------
-// DOM-0: Production code cleanliness (dist/client/saas-ui/js/billing-page.js REQUIRED) + Real pricing-page.js DOM check
+// DOM-0: Production code cleanliness + Script order + 3-source price parity + Real plan-data.js + pricing-page.js DOM check
 // ---------------------------------------------------------------------------
 {
   const forbidden = ["testFaults", "disableEpochGate", "disableRankGate", "disableDiffIdGate", "disablePollTokenCheck", "disableApprovedAtSeqCheck"];
@@ -22,6 +27,30 @@ const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8")
   for (const token of forbidden) {
     assert.ok(!distBilling.includes(token), `dist/client/saas-ui/js/billing-page.js must NOT contain test switch "${token}"`);
   }
+
+  // Script load order checks (09 §3.1)
+  const bPlanIdx = billingHtml.indexOf('src="js/plan-data.js"');
+  const bPricingIdx = billingHtml.indexOf('src="js/pricing-page.js"');
+  const bBillingIdx = billingHtml.indexOf('src="js/billing-page.js"');
+  assert.ok(bPlanIdx > 0 && bPricingIdx > bPlanIdx && bBillingIdx > bPricingIdx, "billing.html script order must be plan-data.js -> pricing-page.js -> billing-page.js");
+
+  const pPlanIdx = pricingHtml.indexOf('src="js/plan-data.js"');
+  const pPricingIdx = pricingHtml.indexOf('src="js/pricing-page.js"');
+  assert.ok(pPlanIdx > 0 && pPricingIdx > pPlanIdx, "pricing.html script order must be plan-data.js -> pricing-page.js");
+  assert.ok(!pricingHtml.includes('src="js/billing-page.js"'), "pricing.html must NOT load billing-page.js");
+
+  const iPlanIdx = indexHtml.indexOf('src="js/plan-data.js"');
+  const iHomeIdx = indexHtml.indexOf('src="js/home-page.js"');
+  assert.ok(iPlanIdx > 0 && iHomeIdx > iPlanIdx, "index.html script order must be plan-data.js -> home-page.js");
+
+  // Parse REAL <option> elements inside #selectPlanToPay of billing.html (09 §3.2 7c)
+  const selectMatch = billingHtml.match(/<select[^>]*id=["']selectPlanToPay["'][^>]*>([\s\S]*?)<\/select>/);
+  assert.ok(selectMatch, "billing.html must contain <select id='selectPlanToPay'>");
+  const realOptions = [...selectMatch[1].matchAll(/<option\s+value=["']([^"']+)["'][^>]*>([\s\S]*?)<\/option>/g)].map(m => ({
+    value: m[1].trim(),
+    label: m[2].replace(/\s+/g, " ").trim(),
+  }));
+  assert.equal(realOptions.length, 3, "selectPlanToPay must have 3 paid plan options");
 
   const htmlIds = new Set([...billingHtml.matchAll(/\bid=["']([^"']+)["']/g)].map(m => m[1]));
   assert.ok(htmlIds.has("plansGrid"), "billing.html must contain #plansGrid");
@@ -68,7 +97,7 @@ const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8")
     n._id = id;
     n.parentElement = makeRealDomNode("section");
     if (id === "selectPlanToPay") {
-      n.options = [{ value: "starter:199000" }, { value: "pro_agency:399000" }, { value: "enterprise:999000" }];
+      n.options = realOptions.map(o => ({ value: o.value }));
     }
     pricingNodes.set(id, n);
   }
@@ -84,7 +113,66 @@ const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8")
     },
     window: { location: { pathname: "/saas-ui/billing.html", search: "" } },
   };
+  pricingSandbox.globalThis = pricingSandbox;
+  vm.runInNewContext(planDataJs, pricingSandbox, { filename: "saas-ui/js/plan-data.js" });
   vm.runInNewContext(pricingJs, pricingSandbox, { filename: "saas-ui/js/pricing-page.js" });
+
+  // 7c + 7d: 3-source price & cycle parity (billing.html option vs plan-data.js vs worker/shared/plan-catalog.js)
+  const planData = pricingSandbox.window.BestSellPlanData;
+  assert.ok(planData && Array.isArray(planData.plans) && planData.plans.length === 4, "plan-data.js must export 4 plans");
+  const trialPlan = planData.byId("trial");
+  assert.ok(trialPlan && trialPlan.price === 0 && trialPlan.cycle.includes("3 tháng") && trialPlan.durationMonths === 3, "trial plan must be 0 VND / 3 tháng");
+  for (const opt of realOptions) {
+    const [optId, optAmtStr] = opt.value.split(":");
+    const optAmt = Number(optAmtStr);
+    const pd = planData.byId(optId);
+    const wc = PLAN_CATALOG[optId];
+    const offer = annualOffers.find(o => o.planTier === optId);
+    assert.ok(pd, `plan-data.js missing paid plan id="${optId}"`);
+    assert.ok(wc && offer, `worker/shared/plan-catalog.js missing paid plan id="${optId}"`);
+    assert.equal(optAmt, pd.price, `billing.html option "${optId}" (${optAmt}) !== plan-data.js (${pd.price})`);
+    assert.equal(pd.price, wc.annualPrice, `plan-data.js "${optId}" (${pd.price}) !== plan-catalog.js (${wc.annualPrice})`);
+    assert.equal(optAmt, offer.amountVnd, `billing.html option "${optId}" (${optAmt}) !== annualOffers (${offer.amountVnd})`);
+    const formatted = pd.price.toLocaleString("vi-VN") + " ₫";
+    assert.ok(opt.label.includes(formatted), `billing.html option label for "${optId}" must include "${formatted}", got "${opt.label}"`);
+    assert.ok(pd.cycle.includes(`${offer.durationMonths} tháng`), `plan-data.js cycle for "${optId}" must match ${offer.durationMonths} tháng`);
+  }
+
+  // Also verify pricing.html DOM contract in VM (without selectPlanToPay): trialOffer + 3 paid links, NO activateTrial/trialLogin/planSummary
+  const pricingPageDynIds = new Set();
+  const pricingGridNode = makeRealDomNode("div");
+  pricingGridNode._id = "plansGrid";
+  const origInnerSet = Object.getOwnPropertyDescriptor(pricingGridNode, "innerHTML").set;
+  Object.defineProperty(pricingGridNode, "innerHTML", {
+    get() { return this._innerHTML; },
+    set(v) {
+      this._innerHTML = String(v);
+      for (const m of this._innerHTML.matchAll(/\bid=["']([^"']+)["']/g)) pricingPageDynIds.add(m[1]);
+    },
+  });
+  const pricingOnlySandbox = {
+    console, Date, Number, Math, Array, Object, String, Boolean, URLSearchParams,
+    location: { pathname: "/saas-ui/pricing.html", search: "" },
+    document: {
+      getElementById: (id) => (id === "plansGrid" ? pricingGridNode : null),
+      createElement: (tag) => makeRealDomNode(tag),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+    window: { location: { pathname: "/saas-ui/pricing.html", search: "" }, renderPublicShell: () => {} },
+  };
+  pricingOnlySandbox.globalThis = pricingOnlySandbox;
+  vm.runInNewContext(planDataJs, pricingOnlySandbox, { filename: "saas-ui/js/plan-data.js" });
+  vm.runInNewContext(pricingJs, pricingOnlySandbox, { filename: "saas-ui/js/pricing-page.js" });
+  assert.ok(pricingPageDynIds.has("trialOffer"), "pricing.html must render #trialOffer");
+  assert.ok(pricingGridNode.innerHTML.includes('href="billing.html#trialOffer"'), "pricing.html trialOffer must link to billing.html#trialOffer");
+  for (const paidId of ["starter", "pro_agency", "enterprise"]) {
+    assert.ok(pricingGridNode.innerHTML.includes(`href="billing.html?plan=${paidId}#gia-han"`), `pricing.html must link paid card ${paidId}`);
+  }
+  for (const billingOnlyId of ["activateTrial", "trialLogin", "planSummary"]) {
+    assert.ok(!pricingPageDynIds.has(billingOnlyId), `pricing.html must NOT create billing-only #${billingOnlyId}`);
+  }
 
   for (const expectedDyn of ["activateTrial", "trialLogin", "trialOffer", "planSummary"]) {
     assert.ok(dynamicIds.has(expectedDyn), `Real pricing-page.js execution must create #${expectedDyn}`);
@@ -98,7 +186,7 @@ const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8")
   const invTableSection = billingHtml.slice(billingHtml.indexOf('id="bill-invoices"'));
   assert.equal((invTableSection.match(/<th>/g) || []).length, 7);
 
-  console.log(`PASS [DOM-0]: Real pricing-page.js + static DOM + dist/client/saas-ui/js/billing-page.js clean check passed (${usedIds.length} IDs, 0 testFaults).`);
+  console.log(`PASS [DOM-0]: Real plan-data.js + pricing-page.js + 3-source price parity + script order + dist/client/saas-ui/js/billing-page.js clean check passed (${usedIds.length} IDs, 0 testFaults).`);
 }
 
 // ---------------------------------------------------------------------------

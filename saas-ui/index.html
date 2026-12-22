@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="google-site-verification" content="googleb368937f958169df" />
-    <title>BestSell – Tạo website chuyên nghiệp. Phát triển kinh doanh cùng AI.</title>
+    <title>bestsell.vn – Tạo website bán hàng 0 đồng.</title>
     <link rel="stylesheet" href="assets/fonts/fonts.css">
     <link rel="stylesheet" href="assets/fontawesome/css/all.min.css">
     <link rel="stylesheet" href="css/tokens.css">
@@ -12,280 +12,122 @@
     <link rel="stylesheet" href="css/home-refresh.css">
     <link rel="icon" type="image/png" sizes="64x64" href="assets/bestsell-favicon.png">
     <link rel="apple-touch-icon" href="assets/bestsell-icon.png">
-    <style>
-        .hero-section {
-            background: #ffffff;
-            border-bottom: 1px solid var(--border-color);
-            padding: 44px 0 48px;
-        }
-        .hero-h1 {
-            font-size: clamp(1.75rem, 2.75vw, 2.5rem);
-            font-weight: 800;
-            line-height: 1.18;
-            letter-spacing: -0.025em;
-            margin-bottom: 14px;
-        }
-        .hero-desc {
-            font-size: 1rem;
-            color: var(--text-secondary);
-            line-height: 1.65;
-            margin-bottom: 22px;
-            max-width: 540px;
-        }
-        .hero-cta-row {
-            display: flex;
-            gap: 12px;
-            flex-wrap: wrap;
-            margin-bottom: 18px;
-        }
-        .hero-checks {
-            display: flex;
-            gap: 12px 20px;
-            flex-wrap: wrap;
-            font-size: 0.82rem;
-            color: var(--text-muted);
-        }
-        .hero-checks i {
-            color: #059669;
-            margin-right: 5px;
-        }
-        .hero-visual {
-            position: relative;
-        }
-        .demo-filter-box {
-            background: #ffffff;
-            border: 1px solid var(--border-color);
-            border-radius: 14px;
-            padding: 14px 16px;
-            margin-bottom: 18px;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
-        }
-        .demo-filter-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            flex-wrap: wrap;
-            margin-bottom: 10px;
-            font-size: 0.78rem;
-            font-weight: 700;
-            color: var(--text-secondary);
-        }
-        .ind-chip-row, .sub-chip-row {
-            display: flex;
-            gap: 7px;
-            flex-wrap: wrap;
-            align-items: center;
-        }
-        .ind-chip {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 7px 13px;
-            border-radius: 999px;
-            border: 1px solid #cbd5e1;
-            background: #ffffff;
-            color: #334155;
-            font-size: 0.8rem;
-            font-weight: 700;
-            cursor: pointer;
-            transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.12s;
-            font-family: inherit;
-        }
-        .ind-chip:hover {
-            border-color: #2563eb;
-            color: #1d4ed8;
-            background: #eff6ff;
-        }
-        .ind-chip.active {
-            background: #0f172a;
-            border-color: #0f172a;
-            color: #ffffff;
-        }
-        .ind-chip-more {
-            border-style: dashed;
-            border-color: #2563eb;
-            background: #eff6ff;
-            color: #1d4ed8;
-        }
-        .sub-filter-bar {
-            margin-top: 12px;
-            padding-top: 12px;
-            border-top: 1px dashed #cbd5e1;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-        .sub-filter-label {
-            font-size: 0.76rem;
-            font-weight: 800;
-            color: #475569;
-            white-space: nowrap;
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-        }
-        .sub-chip {
-            padding: 5px 11px;
-            border-radius: 999px;
-            border: 1px solid #cbd5e1;
-            background: #f8fafc;
-            color: #334155;
-            font-size: 0.75rem;
-            font-weight: 700;
-            cursor: pointer;
-            transition: 0.15s;
-            font-family: inherit;
-        }
-        .sub-chip:hover {
-            border-color: #2563eb;
-            color: #2563eb;
-        }
-        .sub-chip.active {
-            background: #2563eb;
-            border-color: #2563eb;
-            color: #ffffff;
-        }
-        .demo-filter-status {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            flex-wrap: wrap;
-            margin-bottom: 12px;
-            font-size: 0.82rem;
-            color: var(--text-secondary);
-        }
-        @media (max-width: 768px) {
-            .hero-section { padding: 28px 0 36px; }
-            .hero-h1 { font-size: 1.65rem; }
-            .demo-filter-box { padding: 12px; }
-        }
-    </style>
 </head>
 <body class="home-redesign">
     <div id="publicHeaderHost"></div>
 
-    <section class="hero-section" aria-labelledby="home-hero-title">
-        <div class="container hero-split">
-            <div class="home-intro">
-                <p class="home-kicker"><span aria-hidden="true"></span><span data-i18n="hero_eyebrow">Nền tảng website và bán hàng tích hợp AI</span></p>
-                <h1 class="hero-h1" id="home-hero-title" data-i18n="hero_title">Website chuyên nghiệp. Bán hàng liền mạch.</h1>
-                <p class="hero-desc" data-i18n="hero_desc">BestSell giúp doanh nghiệp thiết kế website với AI, quản lý sản phẩm và theo dõi đơn hàng trên cùng một nền tảng.</p>
-                <div class="hero-cta-row">
-                    <a href="builder.html" class="home-primary" data-i18n="hero_cta_primary">Tạo website bằng AI</a>
-                    <a href="templates.html#demo-theo-nganh" class="home-secondary"><span data-i18n="hero_cta_secondary">Xem demo theo ngành</span><span aria-hidden="true">↗</span></a>
-                </div>
-                <form class="home-prompt" id="homePromptForm">
-                    <label for="homeAiPrompt" data-i18n="hero_prompt_label">Mô tả website bạn muốn tạo</label>
-                    <div class="home-prompt-row">
-                        <input type="text" id="homeAiPrompt" data-i18n-placeholder="home_prompt_example" placeholder="Ví dụ: Website bán cà phê rang xay">
-                        <button type="submit"><span data-i18n="hero_prompt_btn">Tạo từ mô tả</span><span aria-hidden="true">→</span></button>
+    <main>
+        <section class="hero-section bs-home-hero" aria-labelledby="home-hero-title">
+            <div class="container hero-split bs-hero-split">
+                <div class="home-intro">
+                    <p class="home-kicker"><span aria-hidden="true"></span><span data-i18n="hero_eyebrow">bestsell.vn · website bán hàng</span></p>
+                    <h1 class="hero-h1" id="home-hero-title" data-i18n="hero_title">Tạo website bán hàng 0 đồng.</h1>
+                    <p class="hero-desc" id="homeHeroCondition">Dùng 3 tháng với đường dẫn mặc định. Mỗi cửa hàng đủ điều kiện kích hoạt một lần. Để dùng tiếp, xem các gói trả phí.</p>
+                    <div class="hero-cta-row">
+                        <a href="auth.html?tab=register" id="homeHeroPrimaryCta" class="home-primary">Tạo website 0 đồng</a>
+                        <a href="demos/ecommerce/index.html" class="home-secondary"><span data-i18n="hero_cta_secondary">Xem cửa hàng mẫu</span><span aria-hidden="true">↗</span></a>
                     </div>
-                </form>
+                    <p class="bs-look-accent-note bs-look-a-only" aria-label="Ví dụ đơn hàng"><span class="bs-example-tag">Ví dụ</span> Đơn #0142 · 2 túi cà phê · 318.000 ₫</p>
+                    <div class="bs-look-b-tags bs-look-b-only" aria-label="Nhóm ngành phổ biến">
+                        <span>Bán lẻ</span><span>Đồ uống</span><span>Thời trang</span><span>Nội thất</span><span>Dịch vụ</span>
+                    </div>
+                    <div class="bs-look-c-metrics bs-look-c-only" aria-label="Ví dụ số liệu cửa hàng">
+                        <span class="bs-example-tag">Ví dụ</span>
+                        <span><strong>12</strong> đơn hôm nay</span>
+                        <span><strong>4,82 tr ₫</strong> doanh thu</span>
+                        <span><strong>38</strong> sản phẩm</span>
+                    </div>
+                </div>
+                <figure class="home-product">
+                    <img src="assets/images/home-moc-vi-demo.png" alt="Ảnh minh họa từ website mẫu Mộc Vị" class="home-studio-image" width="1200" height="900" fetchpriority="high">
+                    <figcaption data-i18n="home_studio_preview">Ảnh minh họa từ website mẫu</figcaption>
+                </figure>
             </div>
-            <figure class="home-product">
-                <img src="assets/images/bestsell-coffee-storefront.jpg" alt="" class="home-studio-image" width="1448" height="1086" fetchpriority="high">
-                <figcaption data-i18n="home_studio_preview">Minh họa website bán cà phê</figcaption>
-            </figure>
-        </div>
-    </section>
-    <section class="page-section home-features" aria-labelledby="home-features">
-        <div class="container">
-            <div class="home-section-heading">
-                <h2 id="home-features" class="h2-section" data-i18n="home_lower_services">Từ thiết kế website đến quản lý đơn hàng</h2>
-                <p data-i18n="home_lower_services_intro">Các công cụ bạn cần để đưa sản phẩm lên website, tiếp cận khách hàng và vận hành cửa hàng.</p>
+        </section>
+
+        <section class="page-section bs-steps-section" aria-labelledby="home-steps-title">
+            <div class="container">
+                <div class="home-section-heading">
+                    <h2 id="home-steps-title" class="h2-section" data-i18n="home_steps_title">Ba bước mở cửa hàng</h2>
+                </div>
+                <ol class="bs-steps-list">
+                    <li class="bs-step-item">
+                        <span class="bs-step-num" aria-hidden="true">1</span>
+                        <div class="bs-step-copy">
+                            <h3 data-i18n="home_step1_title">Đăng ký và kích hoạt gói 0 đồng</h3>
+                            <p data-i18n="home_step1_body">Tạo tài khoản chủ shop, rồi kích hoạt gói khởi nghiệp ở trang thanh toán.</p>
+                        </div>
+                    </li>
+                    <li class="bs-step-item">
+                        <span class="bs-step-num" aria-hidden="true">2</span>
+                        <div class="bs-step-copy">
+                            <h3 data-i18n="home_step2_title">Dựng trang và đăng sản phẩm</h3>
+                            <p data-i18n="home_step2_body">Chọn ngành để có sẵn bố cục. Nhập tên, giá, ảnh và mô tả cho từng sản phẩm.</p>
+                        </div>
+                    </li>
+                    <li class="bs-step-item">
+                        <span class="bs-step-num" aria-hidden="true">3</span>
+                        <div class="bs-step-copy">
+                            <h3 data-i18n="home_step3_title">Nhận đơn</h3>
+                            <p data-i18n="home_step3_body">Khách đặt hàng trên trang. Khách có thể chuyển khoản vào tài khoản cửa hàng khi bạn thiết lập tài khoản ngân hàng và bật VietQR. Đơn và tồn kho xem ở cùng một chỗ.</p>
+                        </div>
+                    </li>
+                </ol>
             </div>
-            <div class="grid-3 home-feature-grid">
-                <article class="home-feature">
-                    <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i>
-                    <h3 data-i18n="home_lower_design">Tạo website theo ngành</h3>
-                    <p data-i18n="home_lower_design_body">Mô tả doanh nghiệp để AI đề xuất bố cục. Sau đó, tùy chỉnh từng trang theo nhận diện của bạn.</p>
-                    <a href="builder.html" class="home-text-link" data-i18n="home_lower_design_cta">Mở AI Builder</a>
+        </section>
+
+        <section class="page-section bs-sdvico-section" aria-labelledby="home-sdvico-title">
+            <div class="container">
+                <article class="bs-sdvico-block">
+                    <p class="home-case-kicker" data-i18n="home_sdvico_label">Website mẫu</p>
+                    <h2 id="home-sdvico-title" class="h2-section" data-i18n="home_sdvico_title">Xem thông số của năm mẫu thiết bị hàng hải SDVICO.</h2>
+                    <a href="demos/sdvico/index.html" class="home-text-link" data-i18n="home_sdvico_cta">Mở website mẫu</a>
                 </article>
-                <article class="home-feature">
-                    <i class="fa-solid fa-language" aria-hidden="true"></i>
-                    <h3 data-i18n="home_lower_content">Viết nội dung bán hàng</h3>
-                    <p data-i18n="home_lower_content_body">Soạn mô tả sản phẩm, tối ưu nội dung cho tìm kiếm và chuẩn bị bản tiếng Anh cho khách hàng quốc tế.</p>
-                    <a href="platform.html#sec-content" class="home-text-link" data-i18n="home_lower_content_cta">Khám phá AI Studio</a>
-                </article>
-                <article class="home-feature">
-                    <i class="fa-solid fa-box-open" aria-hidden="true"></i>
-                    <h3 data-i18n="home_lower_operations">Quản lý bán hàng tập trung</h3>
-                    <p data-i18n="home_lower_operations_body">Quản lý sản phẩm, theo dõi tồn kho và xử lý đơn hàng từ một không gian làm việc.</p>
-                    <a href="commerce.html" class="home-text-link" data-i18n="home_lower_operations_cta">Xem công cụ bán hàng</a>
-                </article>
             </div>
-        </div>
-    </section>
+        </section>
 
-    <!-- 8 INDEPENDENT INDUSTRY DEMOS (INCLUDING 4 REAL ESTATE SEGMENTS) -->
-    <section class="page-section" id="demos" style="background:var(--bg-surface);border-top:1px solid var(--border-color);border-bottom:1px solid var(--border-color);">
-        <div class="container">
-            <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:16px;flex-wrap:wrap;">
-                <div>
-                    <h2 class="h2-section" data-i18n="home_lower_demos">Tìm mẫu website phù hợp với ngành của bạn</h2>
-                    <p class="muted-text" data-i18n="home_lower_demos_intro">Lọc theo lĩnh vực để xem các website mẫu hoặc mở AI Builder với mô tả có sẵn.</p>
+        <section class="page-section bs-samples-section" id="demos" aria-labelledby="home-samples-title">
+            <div class="container">
+                <div class="bs-samples-head">
+                    <div>
+                        <h2 id="home-samples-title" class="h2-section" data-i18n="home_samples_title">Xem thử vài website mẫu</h2>
+                        <p class="bs-section-sub" data-i18n="home_samples_desc">Mở ra và bấm thử như khách.</p>
+                    </div>
+                    <a href="templates.html" class="home-text-link" data-i18n="home_samples_all">Xem tất cả mẫu</a>
                 </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <a href="bds.html" class="btn btn-primary btn-sm"><i class="fa-solid fa-building-columns"></i> Cổng BĐS đa dự án</a>
-                    <a href="templates.html" class="btn btn-secondary btn-sm">Xem tất cả kho mẫu →</a>
+                <div class="bs-samples-grid" id="homeDemosGrid"></div>
+            </div>
+        </section>
+
+        <section class="page-section bs-pricing-section" aria-labelledby="home-pricing-title">
+            <div class="container">
+                <div class="bs-pricing-band">
+                    <h2 id="home-pricing-title" class="h2-section" data-i18n="home_pricing_title">Bảng giá theo năm</h2>
+                    <div class="bs-pricing-row">
+                        <p class="bs-pricing-line" id="homePricingLine">Xem chi tiết các gói Starter, Pro và Enterprise theo năm.</p>
+                        <a href="pricing.html" class="home-text-link" data-i18n="home_pricing_cta">Xem bảng giá</a>
+                    </div>
+                    <p class="bs-pricing-subdomain" data-i18n="home_pricing_subdomain">Từ gói Starter, có thể chọn địa chỉ dạng tenshop.bestsell.vn cho dự án bất động sản nếu tên còn trống và được phép dùng.</p>
                 </div>
             </div>
+        </section>
 
-            <!-- TWO-TIER FILTER BAR: 20 INDUSTRIES + MORE + SUB-NICHE PROFESSIONS -->
-            <div class="demo-filter-box" id="demoFilterBox">
-                <div class="demo-filter-head">
-                    <span><i class="fa-solid fa-filter" style="color:var(--primary-accent);margin-right:5px;"></i>Lọc theo ngành nghề (20 lĩnh vực)</span>
-                    <span class="mono" style="font-size:0.74rem;color:#64748b;" id="demoCountBadge">Mẫu tiêu biểu</span>
-                </div>
-                <div class="ind-chip-row" id="industryFilterRow" role="tablist" aria-label="Bộ lọc 20 ngành nghề"></div>
-                <div class="sub-filter-bar" id="subNicheFilterBar">
-                    <span class="sub-filter-label"><i class="fa-solid fa-briefcase"></i> Lọc theo nghề / phân khúc:</span>
-                    <div class="sub-chip-row" id="subNicheFilterRow" role="tablist" aria-label="Bộ lọc nghề theo ngành"></div>
+        <section class="page-section bs-bottom-section" aria-labelledby="home-bottom-title">
+            <div class="container">
+                <div class="home-bottom-cta">
+                    <h2 id="home-bottom-title" class="h2-section" data-i18n="home_bottom_title">Bắt đầu tạo website</h2>
+                    <a href="auth.html?tab=register" id="homeBottomPrimaryCta" class="home-primary">Tạo website 0 đồng</a>
                 </div>
             </div>
-
-            <div class="demo-filter-status" id="demoFilterStatus"></div>
-            <div class="grid-4" id="homeDemosGrid"></div>
-
-            <div class="card-subtle" style="margin-top:18px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                <div style="font-size:0.82rem;color:var(--text-secondary);">
-                    <strong style="color:var(--text-primary);"><i class="fa-solid fa-layer-group" style="color:var(--primary-accent);margin-right:6px;"></i>Khám phá thêm hệ sinh thái Bất động sản:</strong>
-                    Xem cách trình bày dự án, tra cứu căn và ước tính khoản vay trên website mẫu.
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <a href="demos/real-estate/index.html" class="btn btn-secondary btn-xs"><i class="fa-solid fa-city"></i> The Horizon Riverside</a>
-                    <a href="re-master-admin.html" class="btn btn-primary btn-xs"><i class="fa-solid fa-sliders"></i> Mở Studio BĐS</a>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <section class="page-section home-customer" aria-labelledby="home-customer-title">
-        <div class="container">
-            <article class="home-case">
-                <img src="assets/images/sdvico/marine-home.jpg" alt="" loading="lazy" width="960" height="1440">
-                <div class="home-case-copy">
-                    <p class="home-case-kicker" data-i18n="home_lower_case_intro">Câu chuyện khách hàng</p>
-                    <h2 id="home-customer-title" class="h2-section" data-i18n="home_lower_case">SDVICO đưa danh mục thiết bị hàng hải lên web</h2>
-                    <p data-i18n="home_lower_case_body">Website giúp khách hàng tìm hiểu năm dòng thiết bị hàng hải và vệ tinh, rồi gửi yêu cầu báo giá trực tiếp.</p>
-                    <a href="showcase.html" class="home-text-link" data-i18n="home_lower_case_cta">Xem câu chuyện khách hàng</a>
-                </div>
-            </article>
-            <div class="home-bottom-cta">
-                <h2 class="h2-section" data-i18n="home_lower_next">Bắt đầu với website của bạn</h2>
-                <a href="builder.html" class="home-primary" data-i18n="home_lower_start">Tạo website bằng AI</a>
-            </div>
-        </div>
-    </section>
+        </section>
+    </main>
 
     <div id="publicFooterHost"></div>
 
     <script src="js/i18n.js"></script>
     <script src="js/state.js"></script>
     <script src="js/shell.js"></script>
+    <script src="js/plan-data.js"></script>
     <script src="js/home-page.js"></script>
 </body>
 </html>
