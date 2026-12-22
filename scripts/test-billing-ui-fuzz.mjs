@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
@@ -21,6 +20,11 @@ class CheckError extends Error {
     super(`[${checkCode}] ${message}`);
     this.checkCode = checkCode;
   }
+}
+
+function failSummary(checkCode, msg, stats = null) {
+  const detail = stats ? `\n--- STATS ---\n${JSON.stringify(stats, null, 2)}` : "";
+  throw new CheckError(checkCode, `${msg}${detail}`);
 }
 
 function mutateBillingJs(source, target, replacement) {
@@ -95,7 +99,7 @@ const flush = async () => {
 };
 
 // ---------------------------------------------------------------------------
-// Pure Independent Reference Model (03 §3.1-3.3 + 05 §1)
+// Pure Independent Reference Model (03 §3.1-3.3 + 05 §1 + 11 §2.3)
 // ---------------------------------------------------------------------------
 function createRefModel() {
   return {
@@ -122,6 +126,7 @@ function createRefModel() {
     historyError: false,
     historyLoaded: false,
     historyCount: 0,
+    historyOpenableIds: [],
     successToasts: 0,
 
     bumpEpoch() {
@@ -205,19 +210,25 @@ function createRefModel() {
       }
       return { applied: true, ok, justDone };
     },
-    applyHistory(ok, count, ticket) {
+    applyHistory(ok, rows, ticket) {
       if (!ticket || ticket.seq <= this.historyLastSeq) return false;
       this.historyLastSeq = ticket.seq;
       this.historyLoaded = true;
       this.historyError = !ok;
-      this.historyCount = ok ? count : 0;
+      this.historyCount = ok ? rows.length : 0;
+      this.historyOpenableIds = ok
+        ? rows.filter(r => r.status === "pending" || r.status === "customer_reported" || r.status === "manual_review").map(r => r.id)
+        : [];
       return true;
     },
   };
 }
 
 // ---------------------------------------------------------------------------
-// Harness Factory (with Expected Request Queue, 4-step checks, check-point counter, full trace)
+// Harness Factory:
+// - Pre-allocates seq, ticket, pollReqId, writeReqId at expectReq() time (11 §2.3)
+// - Dual check-point ledger: eventsOccurred vs checksPassed, verified at end of EVERY run (11 §2.2)
+// - Structured traceEvents for strict chain detector (11 §2.4)
 // ---------------------------------------------------------------------------
 const timeoutStats = { "10000": 0, "20000": 0 };
 
@@ -225,13 +236,23 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
   const rand = mulberry32(seed);
   let now = 0;
   let timerSeq = 0;
+  let predReqSeq = 0;
+  let extraReqSeq = 900000;
+  let userActSeq = 0;
+  let tickSeq = 0;
+  let timeoutSettleSeq = 0;
   const timers = new Map();
   const pendingNet = [];
   const expectedQueue = [];
   const trace = [];
+  const traceEvents = [];
   const ref = createRefModel();
   let firstHarnessError = null;
-  const checkCounts = { SEND: 0, READ_WALLET: 0, READ_ACTIVE: 0, TIMEOUT_ABORT: 0, TIMEOUT_SETTLED: 0, REL: 0, TIMER_TICK: 0 };
+
+  // Dual independent check-point ledgers (11 §2.2)
+  const eventsOccurred = new Set();
+  const checksPassed = new Set();
+  const recordEvent = (key) => { eventsOccurred.add(key); };
 
   const server = {
     topupCredits: 45,
@@ -266,6 +287,12 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
       if (inv && inv.status !== "approved" && inv.status !== "rejected") {
         inv.status = "approved";
         this.topupCredits += inv.credits_grant;
+      }
+    },
+    reject(id) {
+      const inv = this.find(id);
+      if (inv && inv.status !== "approved" && inv.status !== "rejected") {
+        inv.status = "rejected";
       }
     },
   };
@@ -310,8 +337,22 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     }
   }
 
+  // 11 §2.3: Allocate seq, ticket, pollReqId, and writeReqId at expectation time (NOT in fetchImpl!)
   function expectReq(method, path, kind, extra = {}) {
-    expectedQueue.push({ method, path, kind, ...extra });
+    const predId = ++predReqSeq;
+    const isOverview = path === "/api/billing/overview";
+    const isStatus = path.endsWith("/status");
+    const isHistory = path === "/api/billing/invoices/history";
+    let ticket = null;
+    if (isOverview || isStatus || isHistory) {
+      ref.seq++;
+      ticket = { epoch: ref.epoch, seq: ref.seq };
+    }
+    if (kind === "status_poll" || kind === "overview_verify") ref.pollReqId = predId;
+    if (kind === "create" || kind === "report" || kind === "status_open") ref.writeReqId = predId;
+    const entry = { predId, method, path, kind, ticket, ...extra };
+    expectedQueue.push(entry);
+    return entry;
   }
 
   function assertQueueEmpty(label) {
@@ -329,9 +370,8 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     }
   }
 
-  function assertDomMatchesRef(eventType, label) {
+  function assertDomMatchesRef(eventType, eventKey, label) {
     if (skipCheckPoint === eventType) return;
-    if (Object.prototype.hasOwnProperty.call(checkCounts, eventType)) checkCounts[eventType]++;
     flushHarnessErrors();
 
     const cardVisible = getEl("billInvoiceCard").style.display === "block";
@@ -394,43 +434,60 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         failCheck("I3_REPORT_BTN", `seed=${seed} ${label}: reportPaid enabled=${!getEl("btnReportPaid").disabled}, exp=${expRepEnabled}`);
       }
 
-      // Check pill + ALL 4 STEPS (text AND color!) across every phase (03 §3.3)
+      // Check pill + ALL 4 STEPS (text AND color!) across every phase (restored 38d40d0 + 03 §3.3)
       const pill = getEl("invStatusPill").innerHTML;
       const s1 = getEl("stepP1"), s2 = getEl("stepP2"), s3 = getEl("stepP3"), s4 = getEl("stepP4");
       assertStep(s1, "#ecfdf5", "1. Đã tạo phiếu", label, "stepP1");
       if (inv.status === "approved" && ref.phase === "done" && ref.walletVerified) {
-        if (!pill.includes("cấp quyền lợi")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected full approved pill`);
+        if (!pill.includes("cấp quyền lợi")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected full approved pill, got "${pill}"`);
         assertStep(s2, "#ecfdf5", "2. Shop đã chuyển", label, "stepP2");
         assertStep(s3, "#ecfdf5", "3. BestSell đã nhận tiền", label, "stepP3");
         assertStep(s4, "#ecfdf5", "4. Quyền lợi đã kích hoạt!", label, "stepP4");
-      } else if (inv.status === "approved" && (ref.phase === "verifying" || (ref.phase === "done" && !ref.walletVerified))) {
+      } else if (inv.status === "approved" && ref.phase === "done" && !ref.walletVerified) {
+        if (!pill.includes("Đã duyệt") || pill.includes("cấp quyền lợi")) {
+          failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected unverified done pill ("Đã duyệt" without "cấp quyền lợi"), got "${pill}"`);
+        }
+        assertStep(s2, "#ecfdf5", "2. Shop đã chuyển", label, "stepP2");
+        assertStep(s3, "#ecfdf5", "3. BestSell đã nhận tiền", label, "stepP3");
+        assertStep(s4, "#f1f5f9", "4. Quyền lợi kích hoạt", label, "stepP4");
+      } else if (inv.status === "approved" && ref.phase === "verifying") {
+        if (!pill.includes("Đã nhận tiền, đang cập nhật số dư")) {
+          failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected verifying pill, got "${pill}"`);
+        }
         assertStep(s2, "#ecfdf5", "2. Shop đã chuyển", label, "stepP2");
         assertStep(s3, "#ecfdf5", "3. BestSell đã nhận tiền", label, "stepP3");
         assertStep(s4, "#f1f5f9", "4. Quyền lợi kích hoạt", label, "stepP4");
       } else if (inv.status === "rejected") {
-        if (!pill.includes("Phiếu không được duyệt")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected rejected pill`);
+        if (!pill.includes("Phiếu không được duyệt")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected rejected pill, got "${pill}"`);
         assertStep(s2, "#f1f5f9", "2. Đã dừng đối soát", label, "stepP2");
         assertStep(s3, "#fef2f2", "3. Phiếu không được duyệt", label, "stepP3");
         assertStep(s4, "#f1f5f9", "4. Chưa kích hoạt", label, "stepP4");
       } else if (inv.status === "manual_review") {
-        if (!pill.includes("đối soát thủ công")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected manual_review pill`);
+        if (!pill.includes("đối soát thủ công")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected manual_review pill, got "${pill}"`);
         assertStep(s2, "#ecfdf5", "2. Shop đã báo chuyển", label, "stepP2");
         assertStep(s3, "#eff6ff", "3. Đang đối soát MB", label, "stepP3");
         assertStep(s4, "#f1f5f9", "4. Quyền lợi kích hoạt", label, "stepP4");
       } else if (inv.status === "customer_reported") {
-        if (!pill.includes("Đã thông báo chuyển tiền")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected customer_reported pill`);
+        if (!pill.includes("Đã thông báo chuyển tiền")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected customer_reported pill, got "${pill}"`);
         assertStep(s2, "#ecfdf5", "2. Shop đã báo chuyển", label, "stepP2");
         assertStep(s3, "#eff6ff", "3. Đang đối soát MB", label, "stepP3");
         assertStep(s4, "#f1f5f9", "4. Quyền lợi kích hoạt", label, "stepP4");
       } else {
-        if (!pill.includes("Chờ chuyển khoản")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected pending pill`);
+        if (!pill.includes("Chờ chuyển khoản")) failCheck("PILL_MISMATCH", `seed=${seed} ${label}: expected pending pill, got "${pill}"`);
         assertStep(s2, "#eff6ff", "2. Chờ chuyển khoản", label, "stepP2");
         assertStep(s3, "#f1f5f9", "3. BestSell xác nhận", label, "stepP3");
         assertStep(s4, "#f1f5f9", "4. Quyền lợi kích hoạt", label, "stepP4");
       }
 
-      // Check polling notice priority (03 §3.2)
+      // Check polling notice priority — BOTH presence AND absence (03 §3.2 + 11 §2.1 & §2.5 X5)
       const pollHtml = getEl("invPollingStatus").innerHTML;
+      const expShowRetryPoll = ref.notice === "poll_stopped";
+      if (getEl("btnRetryPoll").hidden !== !expShowRetryPoll) {
+        failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: btnRetryPoll.hidden=${getEl("btnRetryPoll").hidden}, exp=${!expShowRetryPoll}`);
+      }
+      if (!ref.reportUnknown && pollHtml.includes("Chưa rõ đã ghi nhận hay chưa")) {
+        failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: reportUnknown warning must be ABSENT, got "${pollHtml}"`);
+      }
       if (ref.notice === "not_found") {
         if (!pollHtml.includes("Không tìm thấy phiếu")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected not_found notice`);
       } else if (ref.notice === "poll_stopped") {
@@ -447,40 +504,62 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         if (!pollHtml.includes("Chưa tải được số dư sau đối soát")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected verify_error notice`);
       } else if (ref.notice === "poll_error") {
         if (!pollHtml.includes("Chưa kiểm tra được trạng thái thanh toán")) failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected poll_error notice`);
+      } else if (ref.phase === "verifying") {
+        if (!pollHtml.includes("Đã nhận tiền, đang xác minh số dư")) {
+          failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected normal verifying pollHtml, got "${pollHtml}"`);
+        }
+      } else {
+        if (!pollHtml.includes("Tự động kiểm tra đối soát mỗi")) {
+          failCheck("NOTICE_MISMATCH", `seed=${seed} ${label}: expected normal open pollHtml, got "${pollHtml}"`);
+        }
       }
+    }
+
+    checksPassed.add(eventKey);
+  }
+
+  function verifyAllCheckPoints(contextLabel) {
+    flushHarnessErrors();
+    const missing = [...eventsOccurred].filter(k => !checksPassed.has(k));
+    const extra = [...checksPassed].filter(k => !eventsOccurred.has(k));
+    if (missing.length > 0 || extra.length > 0) {
+      failCheck(
+        "MISSING_CHECK_POINT",
+        `seed=${seed} ${contextLabel}: check-point ledger mismatch! missing=[${missing.slice(0, 8).join(", ")}] (total=${missing.length}), extra=[${extra.slice(0, 8).join(", ")}] (total=${extra.length})`
+      );
     }
   }
 
-  let netId = 0;
   const fetchImpl = (path, opts = {}) => {
-    const id = ++netId;
     const method = opts.method || "GET";
     const expected = expectedQueue.shift();
     if (!expected || expected.method !== method || expected.path !== path) {
       recordHarnessError(
         "REQ_EXTRA_OR_MISMATCH",
-        `seed=${seed}: unexpected SEND#${id} ${method} ${path} (expected=${expected ? `${expected.method} ${expected.path} (${expected.kind})` : "NONE"})`
+        `seed=${seed}: unexpected SEND ${method} ${path} (expected=${expected ? `${expected.method} ${expected.path} (${expected.kind})` : "NONE"})`
       );
     }
 
-    const kind = expected?.kind || "unexpected";
+    // 11 §2.3: Use pre-allocated id, kind, ticket from expectReq() (do NOT mutate ref here!)
+    const id = expected ? expected.predId : ++extraReqSeq;
+    const kind = expected ? expected.kind : "unexpected";
+    const ticket = expected ? expected.ticket : null;
     const isOverview = path === "/api/billing/overview";
     const isStatus = path.endsWith("/status");
     const isHistory = path === "/api/billing/invoices/history";
     const isCreate = path === "/api/billing/invoices/create";
     const isReport = path.endsWith("/report-paid");
     const isTrial = path === "/api/billing/activate-trial";
-
-    let ticket = null;
-    if (isOverview || isStatus || isHistory) {
-      ref.seq++;
-      ticket = { epoch: ref.epoch, seq: ref.seq };
-    }
-    if (kind === "status_poll" || kind === "overview_verify") ref.pollReqId = id;
-    if (kind === "create" || kind === "report" || kind === "status_open") ref.writeReqId = id;
+    const invIdFromPath = (isStatus || isReport) ? decodeURIComponent(path.split("/")[4]) : null;
 
     trace.push(`t=${now}:SEND#${id}:${method}:${path}[${kind}]${ticket ? `(seq=${ticket.seq},ep=${ticket.epoch})` : ""}`);
-    if (skipCheckPoint !== "SEND") checkCounts.SEND++;
+    traceEvents.push({
+      t: now, type: "SEND", reqId: id, method, path, kind,
+      seq: ticket ? ticket.seq : null, epoch: ticket ? ticket.epoch : null,
+      invId: invIdFromPath,
+      cardIdAtSend: ref.invoice?.id || null,
+      phaseAtSend: ref.phase,
+    });
 
     let resolveP, rejectP;
     const promise = new Promise((res, rej) => { resolveP = res; rejectP = rej; });
@@ -498,17 +577,28 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         this.walletSnap = server.topupCredits;
         this.stage = "need_active";
         trace.push(`t=${now}:READ_WALLET#${id}:topup=${this.walletSnap}`);
+        traceEvents.push({ t: now, type: "READ_WALLET", reqId: id, kind, topup: this.walletSnap });
+        recordEvent(`READ_WALLET:${id}`);
       },
       readActive() {
         this.activeSnap = server.activeInvoice();
         this.stage = "ready";
         trace.push(`t=${now}:READ_ACTIVE#${id}:active=${this.activeSnap?.id || "null"}`);
+        traceEvents.push({ t: now, type: "READ_ACTIVE", reqId: id, kind, activeId: this.activeSnap?.id || null });
+        recordEvent(`READ_ACTIVE:${id}`);
       },
       onAbort() {
         if (this.settled || this.aborted) return;
         this.aborted = true;
         trace.push(`t=${now}:TIMEOUT_ABORT#${id}:${method}:${path}`);
-        if (skipCheckPoint !== "TIMEOUT_ABORT") checkCounts.TIMEOUT_ABORT++;
+        traceEvents.push({ t: now, type: "TIMEOUT_ABORT", reqId: id, method, path, kind });
+        const evKey = `TIMEOUT_ABORT:${id}`;
+        recordEvent(evKey);
+        try {
+          assertDomMatchesRef("TIMEOUT_ABORT", evKey, `timeout_abort#${id}`);
+        } catch (err) {
+          if (!firstHarnessError) firstHarnessError = err;
+        }
       },
       settleAfterAbort() {
         if (this.settled) return;
@@ -552,15 +642,22 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         } else if (kind === "overview_indep") {
           ref.afterOverview(false, null, null, this.ticket);
         } else if (isHistory) {
-          ref.applyHistory(false, 0, this.ticket);
+          ref.applyHistory(false, [], this.ticket);
         }
+        traceEvents.push({
+          t: now, type: "TIMEOUT_SETTLED", reqId: id, method, path, kind,
+          phaseAfter: ref.phase, walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+        });
       },
       release({ forceStatus = null, forceInvoice = null, forceBody = null, networkError = false } = {}) {
         if (this.settled) return null;
         this.settled = true;
+        recordEvent(`REL:${id}`);
 
         if (isOverview) {
-          assert.equal(this.stage, "ready", "READ_WALLET and READ_ACTIVE must be separate events before RELEASE");
+          if (this.stage !== "ready") {
+            failCheck("SPLIT_READ_ORDER", `seed=${seed} rel#${id}: READ_WALLET and READ_ACTIVE must be separate events before RELEASE (stage=${this.stage})`);
+          }
           const fail503 = forceStatus === 503 || (forceStatus !== 200 && server.ovFailNext && rand() < 0.45);
           if (fail503) {
             trace.push(`t=${now}:REL#${id}:overview->503`);
@@ -573,8 +670,13 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
             } else {
               ref.afterOverview(false, null, null, this.ticket);
             }
+            traceEvents.push({
+              t: now, type: "REL", reqId: id, kind, status: 503, seq: this.ticket?.seq ?? null,
+              cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+              walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+            });
             resolveP({ ok: false, status: 503, async text() { return JSON.stringify({ ok: false, code: "BILLING_UNAVAILABLE", error: "503" }); } });
-            return { kind, status: 503, reqId: id, seq: this.ticket.seq };
+            return { kind, status: 503, reqId: id, seq: this.ticket?.seq ?? null };
           }
           const body = {
             ok: true,
@@ -595,8 +697,15 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
             r = ref.afterOverview(true, this.walletSnap, this.activeSnap, this.ticket);
           }
           if (r && r.justDone) expectReq("GET", "/api/billing/invoices/history", "history");
+          traceEvents.push({
+            t: now, type: "REL", reqId: id, kind, status: 200, seq: this.ticket?.seq ?? null,
+            activeId: this.activeSnap?.id || null, topup: this.walletSnap,
+            cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+            walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+            justDone: Boolean(r && r.justDone),
+          });
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify(body); } });
-          return { kind, status: 200, reqId: id, seq: this.ticket.seq, activeId: this.activeSnap?.id || null };
+          return { kind, status: 200, reqId: id, seq: this.ticket?.seq ?? null, activeId: this.activeSnap?.id || null };
         }
 
         if (isCreate) {
@@ -606,6 +715,7 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
             outStatus = r < 0.12 ? 400 : r < 0.20 ? 500 : 201;
           }
           let outObj;
+          const openBeforeCreate = server.invoices.filter(i => i.status === "pending" || i.status === "customer_reported").map(i => i.id);
           if (outStatus === 400) {
             trace.push(`t=${now}:REL#${id}:create->400_code`);
             resolveP({ ok: false, status: 400, async text() { return JSON.stringify({ ok: false, code: "INVALID_PLAN", error: "Bad" }); } });
@@ -635,6 +745,12 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
           if (ref.canStartPoll()) {
             expectReq("GET", ref.phase === "verifying" ? "/api/billing/overview" : `/api/billing/invoices/${encodeURIComponent(ref.invoice.id)}/status`, ref.phase === "verifying" ? "overview_verify" : "status_poll");
           }
+          traceEvents.push({
+            t: now, type: "REL", reqId: id, kind, status: outStatus,
+            invId: outObj.invoiceId || null, openBeforeCreate,
+            cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+            walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+          });
           return outObj;
         }
 
@@ -660,6 +776,12 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
           if (ref.canStartPoll()) {
             expectReq("GET", ref.phase === "verifying" ? "/api/billing/overview" : `/api/billing/invoices/${encodeURIComponent(ref.invoice.id)}/status`, ref.phase === "verifying" ? "overview_verify" : "status_poll");
           }
+          traceEvents.push({
+            t: now, type: "REL", reqId: id, kind, status: outObj.status,
+            invId, invStatus: outObj.invStatus || null,
+            cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+            walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+          });
           return outObj;
         }
 
@@ -684,11 +806,31 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
           if (ref.canStartPoll()) {
             expectReq("GET", ref.phase === "verifying" ? "/api/billing/overview" : `/api/billing/invoices/${encodeURIComponent(ref.invoice.id)}/status`, ref.phase === "verifying" ? "overview_verify" : "status_poll");
           }
+          traceEvents.push({
+            t: now, type: "REL", reqId: id, kind, status: outObj.status,
+            invId: targetId, invStatus: outObj.invStatus || null,
+            cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+            walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+          });
           return outObj;
         }
 
         if (isStatus) {
           const invId = decodeURIComponent(path.split("/")[4]);
+          if (forceStatus === 404) {
+            trace.push(`t=${now}:REL#${id}:status(${invId})->404`);
+            if (ref.pollReqId === id) {
+              ref.pollReqId = null;
+              ref.notice = "not_found";
+            }
+            traceEvents.push({
+              t: now, type: "REL", reqId: id, kind, status: 404, invId,
+              cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+              walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+            });
+            resolveP({ ok: false, status: 404, async text() { return JSON.stringify({ ok: false, code: "INVOICE_NOT_FOUND", error: "404" }); } });
+            return { kind, status: 404, reqId: id, invoiceId: invId };
+          }
           const fail503 = forceStatus === 503 || (forceStatus !== 200 && server.stFailNext && rand() < 0.35);
           if (fail503) {
             trace.push(`t=${now}:REL#${id}:status(${invId})->503`);
@@ -697,6 +839,13 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
               ref.pollFailures++;
               ref.notice = ref.pollFailures >= 20 ? "poll_stopped" : "poll_error";
             }
+            traceEvents.push({
+              t: now, type: "REL", reqId: id, kind, status: 503, invId,
+              cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+              pollFailuresAfter: ref.pollFailures,
+              walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+              inflightStatusInvIds: pendingNet.filter(r => !r.settled && r.kind === "status_poll").map(r => decodeURIComponent(r.path.split("/")[4])),
+            });
             resolveP({ ok: false, status: 503, async text() { return JSON.stringify({ ok: false, code: "BILLING_UNAVAILABLE", error: "503" }); } });
             return { kind, status: 503, reqId: id, invoiceId: invId };
           }
@@ -723,6 +872,12 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
               }
             }
           }
+          traceEvents.push({
+            t: now, type: "REL", reqId: id, kind, status: 200, invId, invStatus: inv?.status || null,
+            cardIdAfter: ref.invoice?.id || null, phaseAfter: ref.phase,
+            pollFailuresAfter: ref.pollFailures,
+            walletVerifiedAfter: ref.walletVerified, toastsAfter: ref.successToasts,
+          });
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true, invoice: inv ? { ...inv } : null }); } });
           return { kind, status: 200, reqId: id, invoiceId: invId, invStatus: inv?.status };
         }
@@ -730,13 +885,15 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         if (isHistory) {
           if (forceStatus === 503) {
             trace.push(`t=${now}:REL#${id}:history->503`);
-            ref.applyHistory(false, 0, this.ticket);
+            ref.applyHistory(false, [], this.ticket);
+            traceEvents.push({ t: now, type: "REL", reqId: id, kind, status: 503 });
             resolveP({ ok: false, status: 503, async text() { return JSON.stringify({ ok: false, error: "503" }); } });
             return { kind, status: 503, reqId: id };
           }
           const list = [...server.invoices].reverse().map(i => ({ ...i }));
           trace.push(`t=${now}:REL#${id}:history->200(len=${list.length})`);
-          ref.applyHistory(true, list.length, this.ticket);
+          ref.applyHistory(true, list, this.ticket);
+          traceEvents.push({ t: now, type: "REL", reqId: id, kind, status: 200, len: list.length });
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true, invoices: list }); } });
           return { kind, status: 200, reqId: id };
         }
@@ -744,11 +901,13 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         if (isTrial) {
           trace.push(`t=${now}:REL#${id}:activate-trial->200`);
           expectReq("GET", "/api/billing/invoices/history", "history");
+          traceEvents.push({ t: now, type: "REL", reqId: id, kind, status: 200 });
           resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true, trial: { eligible: false, claimed: true, isCurrent: true, canActivate: false } }); } });
           return { kind, status: 200, reqId: id };
         }
 
         trace.push(`t=${now}:REL#${id}:${path}->200`);
+        traceEvents.push({ t: now, type: "REL", reqId: id, kind, status: 200 });
         resolveP({ ok: true, status: 200, async text() { return JSON.stringify({ ok: true }); } });
         return { kind, status: 200, reqId: id };
       },
@@ -768,6 +927,16 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     }
 
     pendingNet.push(req);
+
+    // 11 §2.2: Real DOM vs RefModel check on SEND! (Capture into firstHarnessError so billing-page.js try/catch cannot swallow CheckError)
+    const sendKey = `SEND:${id}`;
+    recordEvent(sendKey);
+    try {
+      assertDomMatchesRef("SEND", sendKey, `send#${id}`);
+    } catch (err) {
+      if (!firstHarnessError) firstHarnessError = err;
+    }
+
     return promise;
   };
 
@@ -823,21 +992,27 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
         if (earliest.ms === 10000) timeoutStats["10000"]++;
         if (earliest.ms === 20000) timeoutStats["20000"]++;
         earliest.fn(); // triggers abort -> TIMEOUT_ABORT
-        // Settle aborted request(s) cleanly AFTER microtasks run
         const abortedReqs = pendingNet.filter(r => r.aborted && !r.settled);
         for (const r of abortedReqs) r.settleAfterAbort();
         await flush();
         assertQueueEmpty(`timeout@${now}`);
-        assertDomMatchesRef("TIMEOUT_SETTLED", `timeout@${now}`);
+        const evKey = `TIMEOUT_SETTLED:${++timeoutSettleSeq}`;
+        recordEvent(evKey);
+        assertDomMatchesRef("TIMEOUT_SETTLED", evKey, `timeout@${now}`);
       } else {
         earliest.nextAt = now + earliest.ms;
-        if (ref.canStartPoll()) {
+        const willSendPoll = ref.canStartPoll();
+        if (willSendPoll) {
           expectReq("GET", ref.phase === "verifying" ? "/api/billing/overview" : `/api/billing/invoices/${encodeURIComponent(ref.invoice.id)}/status`, ref.phase === "verifying" ? "overview_verify" : "status_poll");
         }
+        trace.push(`t=${now}:TIMER_TICK(ms=${earliest.ms},sent=${willSendPoll})`);
+        traceEvents.push({ t: now, type: "TIMER_TICK", ms: earliest.ms, sent: willSendPoll, cardId: ref.invoice?.id || null });
         earliest.fn();
         await flush();
         assertQueueEmpty(`timer@${now}`);
-        assertDomMatchesRef("TIMER_TICK", `timer@${now}`);
+        const evKey = `TIMER_TICK:${++tickSeq}`;
+        recordEvent(evKey);
+        assertDomMatchesRef("TIMER_TICK", evKey, `timer@${now}`);
       }
     }
     now = target;
@@ -846,12 +1021,12 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
   const stepOneReq = async (req, opts = {}) => {
     if (req.stage === "need_wallet") {
       req.readWallet();
-      assertDomMatchesRef("READ_WALLET", `read_wallet#${req.id}`);
+      assertDomMatchesRef("READ_WALLET", `READ_WALLET:${req.id}`, `read_wallet#${req.id}`);
       return null;
     }
     if (req.stage === "need_active") {
       req.readActive();
-      assertDomMatchesRef("READ_ACTIVE", `read_active#${req.id}`);
+      assertDomMatchesRef("READ_ACTIVE", `READ_ACTIVE:${req.id}`, `read_active#${req.id}`);
       return null;
     }
     const idx = pendingNet.indexOf(req);
@@ -859,7 +1034,7 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     const out = req.release(opts);
     await flush();
     assertQueueEmpty(`rel#${req.id}`);
-    assertDomMatchesRef("REL", `rel#${req.id}`);
+    assertDomMatchesRef("REL", `REL:${req.id}`, `rel#${req.id}`);
     return out;
   };
 
@@ -869,13 +1044,19 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     return last;
   };
 
-  // User actions (chosen strictly by RefModel, NOT DOM!)
+  // User actions (labeled USER_ACT, chosen strictly by RefModel!)
+  const finishUserAct = (name) => {
+    const evKey = `USER_ACT:${++userActSeq}:${name}`;
+    recordEvent(evKey);
+    assertDomMatchesRef("USER_ACT", evKey, name);
+  };
+
   const userCreate = async (btnIdx = 1) => {
     if (ref.writeReqId === null && !ref.createUnknown) expectReq("POST", "/api/billing/invoices/create", "create");
     for (const fn of docListeners.click || []) fn({ target: topupButtons[btnIdx] });
     await flush();
     assertQueueEmpty("userCreate");
-    assertDomMatchesRef("REL", "userCreate");
+    finishUserAct("userCreate");
   };
 
   const userReport = async () => {
@@ -885,7 +1066,7 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     getEl("btnReportPaid").listeners.click[0]();
     await flush();
     assertQueueEmpty("userReport");
-    assertDomMatchesRef("REL", "userReport");
+    finishUserAct("userReport");
   };
 
   const userOpen = async (id) => {
@@ -897,7 +1078,7 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     for (const fn of docListeners.click || []) fn({ target: btn });
     await flush();
     assertQueueEmpty(`userOpen(${id})`);
-    assertDomMatchesRef("REL", `userOpen(${id})`);
+    finishUserAct(`userOpen(${id})`);
   };
 
   const userRetryOverview = async () => {
@@ -905,6 +1086,7 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     getEl("btnRetryOverview").listeners.click[0]();
     await flush();
     assertQueueEmpty("userRetryOverview");
+    finishUserAct("userRetryOverview");
   };
 
   const userRetryPoll = async () => {
@@ -918,14 +1100,14 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     getEl("btnRetryPoll").listeners.click[0]();
     await flush();
     assertQueueEmpty("userRetryPoll");
-    assertDomMatchesRef("REL", "userRetryPoll");
+    finishUserAct("userRetryPoll");
   };
 
   const userContinueUnknown = async () => {
     ref.createUnknown = false;
     getEl("btnUnknownContinue").listeners.click[0]();
     await flush();
-    assertDomMatchesRef("REL", "userContinueUnknown");
+    finishUserAct("userContinueUnknown");
   };
 
   const userActivateTrial = async () => {
@@ -933,22 +1115,32 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
     getEl("activateTrial").listeners.click[0]();
     await flush();
     assertQueueEmpty("userActivateTrial");
+    finishUserAct("userActivateTrial");
+  };
+
+  const userReloadHistory = async () => {
+    expectReq("GET", "/api/billing/invoices/history", "history");
+    getEl("btnReloadHistory").listeners.click[0]();
+    await flush();
+    assertQueueEmpty("userReloadHistory");
+    finishUserAct("userReloadHistory");
   };
 
   return {
     now: () => now,
-    ref, server, pendingNet, trace, toasts, timers, getEl, storeState, checkCounts,
+    ref, server, pendingNet, trace, traceEvents, toasts, timers, getEl, storeState,
+    eventsOccurred, checksPassed,
     api: sandbox.window.__billingTestApi || null,
     topupButtons, docListeners,
-    expectReq, assertQueueEmpty, assertDomMatchesRef, failCheck,
+    expectReq, assertQueueEmpty, assertDomMatchesRef, verifyAllCheckPoints, failCheck,
     advanceClock, stepOneReq, drainReq,
-    userCreate, userReport, userOpen, userRetryOverview, userRetryPoll, userContinueUnknown, userActivateTrial,
+    userCreate, userReport, userOpen, userRetryOverview, userRetryPoll, userContinueUnknown, userActivateTrial, userReloadHistory,
     initFlush: async () => { await flush(); assertQueueEmpty("init"); },
   };
 }
 
 // ---------------------------------------------------------------------------
-// 1. Self-check of check-point counter (03 §3.3: skipping a check point MUST fail!)
+// 1. Self-check of Dual Check-Point Ledger (11 §2.2: skipping a check point MUST fail!)
 // ---------------------------------------------------------------------------
 {
   const h = createHarness(7777, { skipCheckPoint: "READ_WALLET" });
@@ -957,61 +1149,213 @@ function createHarness(seed, { code = billingJs, initialInvoices = null, skipChe
   await h.drainReq(ov, { forceStatus: 200 });
   let caughtMissing = false;
   try {
-    if (h.checkCounts.READ_WALLET === 0) throw new CheckError("MISSING_CHECK_POINT", "READ_WALLET check point was skipped");
+    h.verifyAllCheckPoints("SELF-CHECK-READ_WALLET");
   } catch (err) {
     if (err instanceof CheckError && err.checkCode === "MISSING_CHECK_POINT") caughtMissing = true;
   }
-  assert.ok(caughtMissing, "Self-check must catch skipped check point");
-  console.log("PASS [SELF-CHECK-POINTS]: Skipping READ_WALLET check point caught with checkCode=MISSING_CHECK_POINT.");
+  if (!caughtMissing) failSummary("SELF_CHECK_FAILED", "Self-check did not catch skipped READ_WALLET check point");
+  console.log("PASS [SELF-CHECK-POINTS]: Skipping READ_WALLET check point caught by dual ledger with checkCode=MISSING_CHECK_POINT.");
 }
 
 // ---------------------------------------------------------------------------
-// 2. Shared Chain Detector (03 §3.4: normalizes IDs to A/B, detects P1.1-P1.4 across BOTH random & directed!)
+// 2. Strict Shared Chain Detector (11 §2.4):
+// - Links SEND/REL by reqId, checks phase, ordering, and postconditions BEFORE normalizing IDs
+// - Produces chain-specific signatures preserving meaningful timer ticks
 // ---------------------------------------------------------------------------
-function detectChainsAndSignature(trace, seed) {
-  const idA = `inv_${seed}_1`;
-  const idB = `inv_${seed}_2`;
-  const norm = (s) => s.replaceAll(idB, "B").replaceAll(idA, "A").replace(/^t=\d+:/, "").replace(/#\d+/g, "").replace(/\(seq=\d+,ep=\d+\)/g, "");
-  const keyEvents = trace.map(norm).filter(e =>
-    e.startsWith("SEND:") || e.startsWith("READ_WALLET") || e.startsWith("READ_ACTIVE") || e.startsWith("REL:") || e.startsWith("TIMEOUT_SETTLED")
-  );
-  const sig = keyEvents.join("|");
+function detectChainsAndSignatures(events) {
+  const sendIdxByReq = new Map();
+  const relIdxByReq = new Map();
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.type === "SEND") sendIdxByReq.set(e.reqId, i);
+    if (e.type === "REL") relIdxByReq.set(e.reqId, i);
+  }
+
   const hits = { p11: false, p12: false, p13: false, p14: false };
+  const sigs = { p11: null, p12: null, p13: null, p14: null };
 
-  // P1.1: create->201(B) while A open -> status(B)->200(approved) -> verify overview -> AFTER that another overview->200(...,active=A)
-  const idxCreateB = keyEvents.findIndex(e => e === "REL:create->201(B)");
-  const idxBAppr = idxCreateB >= 0 ? keyEvents.findIndex((e, i) => i > idxCreateB && e === "REL:status(B)->200(approved)") : -1;
-  const idxBVerify = idxBAppr >= 0 ? keyEvents.findIndex((e, i) => i > idxBAppr && e.startsWith("REL:overview->200(")) : -1;
-  const idxPostOvA = idxBVerify >= 0 ? keyEvents.findIndex((e, i) => i > idxBVerify && e.startsWith("REL:overview->200(") && e.includes("active=A")) : -1;
-  if (idxPostOvA >= 0) hits.p11 = true;
+  function buildChainSig(startIdx, endIdx, idMap, relevantKinds) {
+    const mapId = (v) => (v && idMap.has(v) ? idMap.get(v) : v);
+    const out = [];
+    for (let i = startIdx; i <= endIdx && i < events.length; i++) {
+      const e = events[i];
+      if (e.type === "TIMER_TICK") {
+        out.push(`TICK(sent=${e.sent})`);
+      } else if (e.type === "SEND" && relevantKinds.has(e.kind)) {
+        out.push(`SEND:${e.kind}${e.invId ? `(${mapId(e.invId)})` : ""}`);
+      } else if (e.type === "READ_WALLET" && relevantKinds.has(e.kind)) {
+        out.push(`RW:${e.kind}`);
+      } else if (e.type === "READ_ACTIVE" && relevantKinds.has(e.kind)) {
+        out.push(`RA:${e.kind}`);
+      } else if (e.type === "REL" && relevantKinds.has(e.kind)) {
+        const extra = e.invId ? `(${mapId(e.invId)}${e.invStatus ? `:${e.invStatus}` : ""})`
+          : (e.activeId ? `(active=${mapId(e.activeId)})` : "");
+        out.push(`REL:${e.kind}->${e.status}${extra}`);
+      }
+    }
+    return out.join("|");
+  }
 
-  // P1.2: SEND status(A) BEFORE SEND report-paid(A) -> REL status(A)->200(approved) -> REL report->200(A:customer_reported) -> REL overview->200
-  const idxSendStA = keyEvents.findIndex(e => e.includes("SEND:GET:/api/billing/invoices/A/status[status_poll]"));
-  const idxSendRpA = idxSendStA >= 0 ? keyEvents.findIndex((e, i) => i > idxSendStA && e.includes("SEND:POST:/api/billing/invoices/A/report-paid")) : -1;
-  const idxRelStAppr = idxSendRpA >= 0 ? keyEvents.findIndex((e, i) => i > idxSendRpA && e === "REL:status(A)->200(approved)") : -1;
-  const idxRelRp = idxRelStAppr >= 0 ? keyEvents.findIndex((e, i) => i > idxRelStAppr && e === "REL:report->200(A:customer_reported)") : -1;
-  const idxVerify = idxRelRp >= 0 ? keyEvents.findIndex((e, i) => i > idxRelRp && e.startsWith("REL:overview->200(")) : -1;
-  if (idxVerify >= 0) hits.p12 = true;
+  // --- P1.1 ---
+  // create->201(B) while A open -> status_poll(B)->200(approved) -> overview_verify (sent AFTER status_poll(B) rel!) -> 200(done) -> post-done overview->200(active=A), card stays B!
+  p11Loop:
+  for (let i = 0; i < events.length; i++) {
+    const cr = events[i];
+    if (cr.type !== "REL" || cr.kind !== "create" || cr.status !== 201 || !cr.invId) continue;
+    const invB = cr.invId;
+    const openA = (cr.openBeforeCreate || []).filter(id => id !== invB);
+    if (openA.length === 0) continue;
+    for (let j = i + 1; j < events.length; j++) {
+      const stB = events[j];
+      if (stB.type !== "REL" || stB.kind !== "status_poll" || stB.status !== 200 || stB.invId !== invB || stB.invStatus !== "approved" || stB.phaseAfter !== "verifying") continue;
+      for (let k = j + 1; k < events.length; k++) {
+        const vOv = events[k];
+        if (vOv.type !== "REL" || vOv.kind !== "overview_verify" || vOv.status !== 200 || !vOv.justDone || vOv.phaseAfter !== "done" || !vOv.walletVerifiedAfter) continue;
+        const vSend = sendIdxByReq.get(vOv.reqId);
+        if (vSend === undefined || vSend < j) continue; // MUST be sent AFTER B approved!
+        for (let m = k + 1; m < events.length; m++) {
+          const pOv = events[m];
+          if (pOv.type !== "REL" || (pOv.kind !== "overview_indep" && pOv.kind !== "overview_verify") || pOv.status !== 200) continue;
+          if (!pOv.activeId || !openA.includes(pOv.activeId)) continue;
+          if (pOv.cardIdAfter !== invB || pOv.phaseAfter !== "done") continue;
+          hits.p11 = true;
+          const idMap = new Map([[pOv.activeId, "A"], [invB, "B"]]);
+          sigs.p11 = buildChainSig(0, m, idMap, new Set(["overview_indep", "overview_verify", "create", "report", "status_poll"]));
+          break p11Loop;
+        }
+      }
+    }
+  }
 
-  // P1.3: done -> newer overview->503 -> older overview->200 -> retry overview->200
-  const idxFirstDone = keyEvents.findIndex(e => e === "REL:status(A)->200(approved)");
-  const idxOv503 = idxFirstDone >= 0 ? keyEvents.findIndex((e, i) => i > idxFirstDone && e === "REL:overview->503") : -1;
-  const idxOld200 = idxOv503 >= 0 ? keyEvents.findIndex((e, i) => i > idxOv503 && e.startsWith("REL:overview->200(")) : -1;
-  const idxRec200 = idxOld200 >= 0 ? keyEvents.findIndex((e, i) => i > idxOld200 && e.startsWith("REL:overview->200(")) : -1;
-  if (idxRec200 >= 0) hits.p13 = true;
+  // --- P1.2 ---
+  // SEND status_poll(X) < SEND report(X) < REL status_poll(X)->200(approved, verifying) < REL report(X)->200(customer_reported, still verifying) < SEND+REL overview_verify->200(done, toasts=1) < SEND+REL create->201
+  p12Loop:
+  for (let i = 0; i < events.length; i++) {
+    const stRel = events[i];
+    if (stRel.type !== "REL" || stRel.kind !== "status_poll" || stRel.status !== 200 || stRel.invStatus !== "approved" || stRel.phaseAfter !== "verifying") continue;
+    const stSend = sendIdxByReq.get(stRel.reqId);
+    if (stSend === undefined) continue;
+    const invX = stRel.invId;
+    for (let j = i + 1; j < events.length; j++) {
+      const rpRel = events[j];
+      if (rpRel.type !== "REL" || rpRel.kind !== "report" || rpRel.status !== 200 || rpRel.invId !== invX || rpRel.invStatus !== "customer_reported" || rpRel.phaseAfter !== "verifying") continue;
+      const rpSend = sendIdxByReq.get(rpRel.reqId);
+      if (rpSend === undefined || !(stSend < rpSend && rpSend < i)) continue;
+      for (let k = j + 1; k < events.length; k++) {
+        const vOv = events[k];
+        if (vOv.type !== "REL" || vOv.kind !== "overview_verify" || vOv.status !== 200 || !vOv.justDone || vOv.phaseAfter !== "done" || vOv.toastsAfter !== 1) continue;
+        const vSend = sendIdxByReq.get(vOv.reqId);
+        if (vSend === undefined || vSend < j) continue;
+        for (let m = k + 1; m < events.length; m++) {
+          const postCr = events[m];
+          if (postCr.type !== "REL" || postCr.kind !== "create") continue;
+          const postCrSend = sendIdxByReq.get(postCr.reqId);
+          if (postCrSend === undefined || postCrSend < k) continue;
+          hits.p12 = true;
+          const idMap = new Map([[invX, "A"]]);
+          if (postCr.invId) idMap.set(postCr.invId, "B");
+          sigs.p12 = buildChainSig(stSend, m, idMap, new Set(["status_poll", "report", "overview_verify", "create", "history"]));
+          break p12Loop;
+        }
+      }
+    }
+  }
 
-  // P1.4: SEND status(A) -> REL create->201(B) -> SEND status(B) -> REL status(A)->503
-  const idxStA = keyEvents.findIndex(e => e.includes("SEND:GET:/api/billing/invoices/A/status[status_poll]"));
-  const idxCrB = idxStA >= 0 ? keyEvents.findIndex((e, i) => i > idxStA && e === "REL:create->201(B)") : -1;
-  const idxStB = idxCrB >= 0 ? keyEvents.findIndex((e, i) => i > idxCrB && e.includes("SEND:GET:/api/billing/invoices/B/status[status_poll]")) : -1;
-  const idxStA503 = idxStB >= 0 ? keyEvents.findIndex((e, i) => i > idxStB && e === "REL:status(A)->503") : -1;
-  if (idxStA503 >= 0) hits.p14 = true;
+  // --- P1.3 ---
+  // Reached done (verified) -> newer overview (seq2 > seq1) REL 503 (walletVerified=false) -> older overview (seq1) REL 200 (discarded, walletVerified still false!) -> recovery overview (seq3 > seq2) REL 200 (walletVerified=true, no extra toast!)
+  p13Loop:
+  for (let d = 0; d < events.length; d++) {
+    const doneEv = events[d];
+    if (doneEv.type !== "REL" || doneEv.kind !== "overview_verify" || doneEv.status !== 200 || !doneEv.justDone || doneEv.phaseAfter !== "done") continue;
+    const doneToasts = doneEv.toastsAfter;
+    for (let i = d + 1; i < events.length; i++) {
+      const new503 = events[i];
+      if (new503.type !== "REL" || (new503.kind !== "overview_indep" && new503.kind !== "overview_verify") || new503.status !== 503 || new503.walletVerifiedAfter !== false) continue;
+      for (let j = i + 1; j < events.length; j++) {
+        const old200 = events[j];
+        if (old200.type !== "REL" || (old200.kind !== "overview_indep" && old200.kind !== "overview_verify") || old200.status !== 200) continue;
+        if (old200.seq === null || new503.seq === null || !(old200.seq < new503.seq)) continue;
+        if (old200.walletVerifiedAfter !== false) continue; // MUST be discarded!
+        for (let k = j + 1; k < events.length; k++) {
+          const rec200 = events[k];
+          if (rec200.type !== "REL" || (rec200.kind !== "overview_indep" && rec200.kind !== "overview_verify") || rec200.status !== 200) continue;
+          if (rec200.seq === null || !(rec200.seq > new503.seq)) continue;
+          if (rec200.walletVerifiedAfter !== true || rec200.toastsAfter !== doneToasts) continue;
+          hits.p13 = true;
+          const oldSend = sendIdxByReq.get(old200.reqId) ?? d;
+          sigs.p13 = buildChainSig(Math.min(oldSend, d + 1), k, new Map(), new Set(["overview_indep", "overview_verify"]));
+          break p13Loop;
+        }
+      }
+    }
+  }
 
-  return { hits, sig };
+  // --- P1.4 ---
+  // SEND status_poll(A) < REL create->201(B) < SEND status_poll(B) < REL status_poll(A)->503 (while status_poll(B) STILL in-flight, pollFailuresAfter===0!) < REL status_poll(B)->200
+  p14Loop:
+  for (let i = 0; i < events.length; i++) {
+    const stARel = events[i];
+    if (stARel.type !== "REL" || stARel.kind !== "status_poll" || stARel.status !== 503 || stARel.pollFailuresAfter !== 0) continue;
+    const stASend = sendIdxByReq.get(stARel.reqId);
+    if (stASend === undefined) continue;
+    const invA = stARel.invId;
+    for (let c = stASend + 1; c < i; c++) {
+      const crB = events[c];
+      if (crB.type !== "REL" || crB.kind !== "create" || crB.status !== 201 || !crB.invId || crB.invId === invA) continue;
+      const invB = crB.invId;
+      for (let s = c + 1; s < i; s++) {
+        const stBSendEv = events[s];
+        if (stBSendEv.type !== "SEND" || stBSendEv.kind !== "status_poll" || stBSendEv.invId !== invB) continue;
+        const stBRelIdx = relIdxByReq.get(stBSendEv.reqId);
+        if (stBRelIdx === undefined || !(stBRelIdx > i)) continue; // B MUST still be in-flight when A fails 503!
+        const stBRel = events[stBRelIdx];
+        if (stBRel.status !== 200) continue;
+        hits.p14 = true;
+        const idMap = new Map([[invA, "A"], [invB, "B"]]);
+        sigs.p14 = buildChainSig(stASend, stBRelIdx, idMap, new Set(["status_poll", "create", "history"]));
+        break p14Loop;
+      }
+    }
+  }
+
+  return { hits, sigs };
 }
 
 // ---------------------------------------------------------------------------
-// 3. Random Seed Runner (300 seeds including seed 485 regression!) + 4x25 Directed Multi-Schedule (5 distinct schedules each!)
+// 2b. Negative Unit Tests for Strict Chain Detector (11 §2.4)
+// ---------------------------------------------------------------------------
+{
+  // Negative test 1: Seed-123 pattern (overview 503 BEFORE done, NOT after done) MUST NOT match P1.3!
+  const seed123LikeEvents = [
+    { t: 0, type: "SEND", reqId: 1, kind: "overview_indep", seq: 1 },
+    { t: 0, type: "SEND", reqId: 2, kind: "overview_indep", seq: 2 },
+    { t: 0, type: "REL", reqId: 2, kind: "overview_indep", status: 503, seq: 2, phaseAfter: "open", walletVerifiedAfter: false, toastsAfter: 0 },
+    { t: 0, type: "REL", reqId: 1, kind: "overview_indep", status: 200, seq: 1, phaseAfter: "open", walletVerifiedAfter: false, toastsAfter: 0 },
+    { t: 5000, type: "REL", reqId: 3, kind: "status_poll", status: 200, invId: "inv_123_1", invStatus: "approved", phaseAfter: "verifying", toastsAfter: 0 },
+    { t: 5000, type: "SEND", reqId: 4, kind: "overview_verify", seq: 4 },
+    { t: 5000, type: "REL", reqId: 4, kind: "overview_verify", status: 200, seq: 4, justDone: true, phaseAfter: "done", walletVerifiedAfter: true, toastsAfter: 1 },
+  ];
+  const neg1 = detectChainsAndSignatures(seed123LikeEvents);
+  if (neg1.hits.p13 !== false) failSummary("CHAIN_NEG_P13", "Negative test failed: seed-123 pattern (503 before done) matched P1.3!");
+
+  // Negative test 2: Seed-10 pattern (overview sent BEFORE B approved, released after) MUST NOT match P1.1!
+  const seed10LikeEvents = [
+    { t: 0, type: "SEND", reqId: 1, kind: "overview_indep", seq: 1 },
+    { t: 0, type: "SEND", reqId: 2, kind: "create" },
+    { t: 0, type: "REL", reqId: 2, kind: "create", status: 201, invId: "inv_10_2", openBeforeCreate: ["inv_10_1"], cardIdAfter: "inv_10_2", phaseAfter: "open" },
+    { t: 5000, type: "SEND", reqId: 3, kind: "status_poll", invId: "inv_10_2", seq: 3 },
+    { t: 5000, type: "REL", reqId: 3, kind: "status_poll", status: 200, invId: "inv_10_2", invStatus: "approved", cardIdAfter: "inv_10_2", phaseAfter: "verifying" },
+    // Notice reqId 1 was sent BEFORE reqId 3 (not a real post-approval overview_verify!)
+    { t: 5000, type: "REL", reqId: 1, kind: "overview_indep", status: 200, seq: 1, activeId: "inv_10_1", justDone: false, cardIdAfter: "inv_10_2", phaseAfter: "verifying", walletVerifiedAfter: true },
+  ];
+  const neg2 = detectChainsAndSignatures(seed10LikeEvents);
+  if (neg2.hits.p11 !== false) failSummary("CHAIN_NEG_P11", "Negative test failed: seed-10 pattern (overview sent before B approved) matched P1.1!");
+
+  console.log("PASS [CHAIN-DETECTOR-NEGATIVE]: seed-123 pattern != P1.3 and seed-10 pattern != P1.1.");
+}
+
+// ---------------------------------------------------------------------------
+// 3. Random Seed Runner (520 seeds + openInvoice including when createUnknown!) + 4x25 Directed Multi-Schedule
 // ---------------------------------------------------------------------------
 async function runRandomSeed(seed, { code = billingJs } = {}) {
   const h = createHarness(seed, { code });
@@ -1025,12 +1369,19 @@ async function runRandomSeed(seed, { code = billingJs } = {}) {
   const forcePostTimeout = seed % 17 === 0;
 
   const actions = branch === "create_B_while_A_open"
-    ? ["tick", "report_A", "create_B", "approve_B", "tick", "ov_retry"]
-    : ["tick", "report_A", "manual_review_A", "approve_A", "tick", "create_B", "approve_B", "tick"];
+    ? ["tick", "report_A", "create_B", "open_inv", "approve_B", "tick", "ov_retry"]
+    : ["tick", "report_A", "manual_review_A", "approve_A", "tick", "create_B", "open_inv", "approve_B", "tick"];
 
   let actIdx = 0;
-  for (let step = 0; step < 36; step++) {
-    if (h.ref.createUnknown && rand() < 0.35) await h.userContinueUnknown();
+  for (let step = 0; step < 38; step++) {
+    const openableCandidates = h.ref.historyOpenableIds.filter(id => id !== h.ref.invoice?.id);
+    if (h.ref.createUnknown && h.ref.writeReqId === null) {
+      if (openableCandidates.length > 0 && rand() < 0.45) {
+        await h.userOpen(openableCandidates[0]);
+        continue;
+      }
+      if (rand() < 0.35) await h.userContinueUnknown();
+    }
     const doAct = actIdx < actions.length && (h.pendingNet.length === 0 || rand() < 0.42);
     if (doAct) {
       const act = actions[actIdx++];
@@ -1045,6 +1396,10 @@ async function runRandomSeed(seed, { code = billingJs } = {}) {
         if (h.ref.writeReqId === null && !h.ref.createUnknown) {
           await h.userCreate(1);
           if (forcePostTimeout) await h.advanceClock(20000);
+        }
+      } else if (act === "open_inv") {
+        if (h.ref.writeReqId === null && openableCandidates.length > 0) {
+          await h.userOpen(openableCandidates[0]);
         }
       } else if (act === "approve_A") {
         h.server.approve(invA.id);
@@ -1078,10 +1433,11 @@ async function runRandomSeed(seed, { code = billingJs } = {}) {
   if (h.ref.invoice && !h.ref.createUnknown && h.ref.notice !== "not_found") {
     if (h.ref.phase !== "done" || !h.ref.walletVerified) h.failCheck("I9_CONVERGE", `seed=${seed}: failed to converge`);
   }
-  return detectChainsAndSignature(h.trace, seed);
+  h.verifyAllCheckPoints(`random#${seed}`);
+  return detectChainsAndSignatures(h.traceEvents);
 }
 
-// 5 distinct schedules per chain P1.1-P1.4 (03 §3.4)
+// 5 genuinely distinct schedules per chain P1.1-P1.4 (11 §2.4)
 async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs } = {}) {
   const h = createHarness(seed, { code });
   await h.initFlush();
@@ -1090,8 +1446,6 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
   const initHist = h.pendingNet.find(r => r.path === "/api/billing/invoices/history");
 
   if (chainKey === "p11") {
-    // 5 distinct schedules: (0) initOv->createB->B done->postOv(A); (1) createB while initOv held->release initOv->B done->postOv(A);
-    // (2) initOv->reportA->createB->B done->postOv(A); (3) initOv->createB->statusB 503->B done->postOv(A); (4) initOv->createB->B verify ov 503->retry->postOv(A)
     if (variantIdx !== 1) await h.drainReq(initOv, { forceStatus: 200 });
     if (variantIdx === 2) {
       await h.userReport();
@@ -1114,7 +1468,7 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
       await h.advanceClock(5000);
     }
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_verify"), { forceStatus: 200 });
-    assert.equal(h.ref.phase, "done");
+    if (h.ref.phase !== "done") h.failCheck("P11_NOT_DONE", `seed=${seed}: expected phase=done`);
     // Post-done overview via activateTrial returning open A!
     await h.userActivateTrial();
     await h.drainReq(h.pendingNet.find(r => r.kind === "trial"), { forceStatus: 200 });
@@ -1127,7 +1481,6 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
   }
 
   if (chainKey === "p12") {
-    // 5 distinct schedules varying release order of history, extra tick, verify 503 retry, and post-toast create click (03 §3.4)!
     await h.drainReq(initOv, { forceStatus: 200 });
     if (variantIdx === 0) await h.drainReq(initHist, { forceStatus: 200 });
     await h.advanceClock(5000); // SEND status(A) BEFORE POST
@@ -1152,60 +1505,94 @@ async function runDirectedChain(chainKey, variantIdx, seed, { code = billingJs }
       await h.drainReq(h.pendingNet.find(r => r.kind === "overview_verify"), { forceStatus: 200 });
     }
     if (h.toasts.filter(t => t.type === "success").length !== 1) h.failCheck("I6_TOAST", "Expected 1 toast");
-    // 03 §3.4: try a create action AFTER verifying toast to prove write lock truly released!
+    // Post-toast create attempt to prove write lock truly released!
     await h.userCreate(0);
     await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 201 });
   }
 
   if (chainKey === "p13") {
-    // 5 distinct schedules: done -> newer overview 503 -> older overview 200 discarded -> Retry 200 recovers (no 2nd toast)
+    // 5 genuinely distinct schedules INSIDE the P1.3 chain (after done):
+    // v=0: SEND(old)->SEND(new)->RW(new)->RA(new)->REL(new->503)->RW(old)->RA(old)->REL(old->200)->SEND(rec)->REL(rec->200)
+    // v=1: SEND(old)->RW(old)->SEND(new)->RW(new)->RA(new)->REL(new->503)->RA(old)->REL(old->200)->SEND(rec)->REL(rec->200)
+    // v=2: SEND(old)->RW(old)->RA(old)->SEND(new)->RW(new)->RA(new)->REL(new->503)->REL(old->200)->SEND(rec)->REL(rec->200)
+    // v=3: SEND(old)->SEND(new)->RW(old)->RW(new)->RA(old)->RA(new)->REL(new->503)->REL(old->200)->SEND(rec)->REL(rec->200)
+    // v=4: SEND(old)->SEND(new)->RW(new)->RA(new)->REL(new->503)->SEND(rec)->RW(old)->RA(old)->REL(old->200)->RW(rec)->RA(rec)->REL(rec->200)
     await h.drainReq(initOv, { forceStatus: 200 });
-    if (variantIdx === 1) await h.drainReq(initHist, { forceStatus: 200 });
+    await h.drainReq(initHist, { forceStatus: 200 });
     h.server.approve(invA.id);
     await h.advanceClock(5000);
     await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 200 });
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_verify"), { forceStatus: 200 });
     if (h.ref.phase !== "done") h.failCheck("P13_NOT_DONE", "Must be done before starting P1.3");
-    // Trigger older overview via activateTrial finally, and newer overview via forced Retry
     await h.userActivateTrial();
     await h.drainReq(h.pendingNet.find(r => r.kind === "trial"), { forceStatus: 200 });
     const trialHist = h.pendingNet.filter(r => r.kind === "history").at(-1);
     h.expectReq("GET", "/api/billing/overview", "overview_indep");
     await h.drainReq(trialHist, { forceStatus: 200 });
     const olderOv = h.pendingNet.find(r => r.kind === "overview_indep");
-    if (variantIdx >= 2) await h.stepOneReq(olderOv); // READ_WALLET before newer SEND
-    if (variantIdx >= 3) await h.stepOneReq(olderOv); // READ_ACTIVE before newer SEND
-    await h.userRetryOverview(); // [FORCED] sends newer overview
+
+    if (variantIdx === 1) await h.stepOneReq(olderOv); // RW(old)
+    if (variantIdx === 2) { await h.stepOneReq(olderOv); await h.stepOneReq(olderOv); } // RW(old), RA(old)
+
+    await h.userRetryOverview(); // SEND(new)
     const newerOv = h.pendingNet.find(r => r.kind === "overview_indep" && r.id !== olderOv.id);
-    if (variantIdx === 4) { await h.stepOneReq(newerOv); await h.stepOneReq(newerOv); }
+
+    if (variantIdx === 3) {
+      await h.stepOneReq(olderOv); // RW(old)
+      await h.stepOneReq(newerOv); // RW(new)
+      await h.stepOneReq(olderOv); // RA(old)
+      await h.stepOneReq(newerOv); // RA(new)
+    }
+
     await h.drainReq(newerOv, { forceStatus: 503 });
-    await h.drainReq(olderOv, { forceStatus: 200 }); // discarded!
-    await h.userRetryOverview();
-    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+
+    if (variantIdx === 4) {
+      await h.userRetryOverview(); // SEND(rec) BEFORE releasing olderOv!
+      const recOv = h.pendingNet.find(r => r.kind === "overview_indep" && r.id !== olderOv.id);
+      await h.drainReq(olderOv, { forceStatus: 200 }); // discarded!
+      await h.drainReq(recOv, { forceStatus: 200 }); // recovers!
+    } else {
+      await h.drainReq(olderOv, { forceStatus: 200 }); // discarded!
+      await h.userRetryOverview();
+      await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+    }
   }
 
   if (chainKey === "p14") {
-    // 5 distinct schedules: status(A) in flight -> create B 201 -> status(B) in flight -> status(A) 503 -> B still 0 errors
+    // 5 genuinely distinct schedules for P1.4 (with restored 38d40d0 pollHtml & 1 in-flight B check!)
     await h.drainReq(initOv, { forceStatus: 200 });
-    if (variantIdx === 1) await h.drainReq(initHist, { forceStatus: 200 });
     await h.advanceClock(5000);
     const stA = h.pendingNet.find(r => r.kind === "status_poll");
     await h.userCreate(1);
     const crB = h.pendingNet.find(r => r.kind === "create");
-    if (variantIdx === 2) await h.advanceClock(5000); // tick while create in flight -> 0 GETs
+    if (variantIdx === 1) await h.advanceClock(5000); // tick while create in flight -> 0 GETs
     await h.drainReq(crB, { forceStatus: 201 });
+    const invB = h.server.invoices[1];
     const stB = h.pendingNet.find(r => r.kind === "status_poll" && r.id !== stA.id);
-    if (variantIdx === 3) await h.advanceClock(5000); // tick while status(B) in flight (<10s) -> 0 extra GETs!
-    if (variantIdx === 4 && !initHist.settled) await h.drainReq(initHist, { forceStatus: 200 });
+    if (variantIdx === 2) await h.advanceClock(5000); // tick while status(B) in flight (<10s) -> 0 extra GETs
+    if (variantIdx === 3 && !initHist.settled) await h.drainReq(initHist, { forceStatus: 200 });
+
+    const pollHtmlBefore = h.getEl("invPollingStatus").innerHTML;
     await h.drainReq(stA, { forceStatus: 503 });
+    if (h.getEl("invPollingStatus").innerHTML !== pollHtmlBefore) {
+      h.failCheck("I8_POLL_CORRUPTED", `seed=${seed}: detached status(A) 503 corrupted B polling status`);
+    }
+    const inflightB = h.pendingNet.filter(r => r.path === `/api/billing/invoices/${invB.id}/status`);
+    if (inflightB.length !== 1) {
+      h.failCheck("I8_INFLIGHT_COUNT", `seed=${seed}: expected strictly 1 in-flight status(B), got ${inflightB.length}`);
+    }
+    if (variantIdx === 4) await h.advanceClock(5000); // tick while B still in-flight after A failed -> 0 extra GETs
     await h.drainReq(stB, { forceStatus: 200 });
+    // Verify next poll tick for B fires cleanly!
+    if (variantIdx === 0) await h.advanceClock(5000);
   }
 
-  return detectChainsAndSignature(h.trace, seed);
+  h.verifyAllCheckPoints(`directed_${chainKey}_v${variantIdx}#${seed}`);
+  return detectChainsAndSignatures(h.traceEvents);
 }
 
 // ---------------------------------------------------------------------------
-// 4. All [FORCED] Stimulus Scenarios (03 §3.2 + 05 §1 + 03 §4)
+// 4. All [FORCED] Stimulus Scenarios (03 §3.2 + 05 §1 + 03 §4 + 11 §2.1 & §2.5)
 // ---------------------------------------------------------------------------
 const forcedLabels = [];
 async function runForced(label, fn, code = billingJs) {
@@ -1220,12 +1607,12 @@ const forcedScenarios = {
     await h.initFlush();
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
     await h.userCreate(0);
-    assert.equal(h.topupButtons[0].disabled, true);
-    // Forced direct call while write lock held -> expects 0 new POSTs!
+    if (h.topupButtons[0].disabled !== true) h.failCheck("CREATE_BTN_LOCK", "Expected topup button disabled during create");
     h.api.createInvoice({ type: "topup", creditsGrant: 100, amountVnd: 10000, walletTarget: "topup" });
     await flush();
     h.assertQueueEmpty("FORCED-CREATE-LOCK");
     await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 201 });
+    h.verifyAllCheckPoints("FORCED-createLock");
   },
 
   // [FORCED-NO-POLL-DURING-WRITE]: hold POST on open card with no poll in flight, advance 5s -> 0 GETs
@@ -1234,13 +1621,14 @@ const forcedScenarios = {
     await h.initFlush();
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
     await h.userReport();
-    await h.advanceClock(5000); // before 20s POST timeout -> MUST NOT send any GET!
+    await h.advanceClock(5000);
     await h.drainReq(h.pendingNet.find(r => r.kind === "report"), { forceStatus: 200 });
+    h.verifyAllCheckPoints("FORCED-noPollDuringWrite");
   },
 
-  // [FORCED-OPEN-TABLE]: All 4 rows of 05 §1 (200 B pending, 200 B approved/rejected, 503 + retry open B, 200 C wrong id)
-  async openTable(code) {
-    for (const row of ["pending", "approved", "rejected", "503", "wrong"]) {
+  // [FORCED-OPEN-TABLE]: All 4 rows of 05 §1 (supports running specific rows e.g. ["503"] for B:1014 mutation!)
+  async openTable(code, rows = ["pending", "approved", "rejected", "503", "wrong"]) {
+    for (const row of rows) {
       const h = createHarness(9010, {
         code,
         initialInvoices: [{ creditsGrant: 100, amountVnd: 10000 }, { creditsGrant: 200, amountVnd: 20000 }],
@@ -1249,11 +1637,11 @@ const forcedScenarios = {
       const invA = h.server.invoices[0];
       const invB = h.server.invoices[1];
       const invC = { id: "inv_9010_99", transfer_code: "BS_9010_99", qr_url: "https://qr.test/c", amount_vnd: 30000, credits_grant: 300, status: "pending", created_at: "2026-12-22T01:05:00Z" };
-      // Init overview returns A (older), history returns [B, A]
       const initOv = h.pendingNet.find(r => r.kind === "overview_indep");
-      initOv.readWallet();
+      await h.stepOneReq(initOv); // READ_WALLET
+      initOv.readActive();
       initOv.activeSnap = { ...invA };
-      initOv.stage = "ready";
+      h.assertDomMatchesRef("READ_ACTIVE", `READ_ACTIVE:${initOv.id}`, `read_active#${initOv.id}`);
       await h.stepOneReq(initOv, { forceStatus: 200 });
       await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
       const toastsBefore = h.toasts.length;
@@ -1278,7 +1666,6 @@ const forcedScenarios = {
         if (newToasts.length !== 1 || newToasts[0].msg !== "Không mở được phiếu. Vui lòng thử lại." || newToasts[0].type !== "error") {
           h.failCheck("OPEN_503_TOAST", `Expected error toast, got ${JSON.stringify(newToasts)}`);
         }
-        // Drain history then retry opening B -> must succeed (catches forgotten unlock B:1014!)
         await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
         await h.userOpen(invB.id);
         await h.drainReq(h.pendingNet.find(r => r.kind === "status_open"), { forceStatus: 200, forceInvoice: { ...invB, status: "pending" } });
@@ -1291,6 +1678,7 @@ const forcedScenarios = {
           h.failCheck("OPEN_WRONG_ID", `Expected mismatch error toast, got ${JSON.stringify(newToasts)}`);
         }
       }
+      h.verifyAllCheckPoints(`FORCED-openTable(${row})`);
     }
   },
 
@@ -1301,7 +1689,7 @@ const forcedScenarios = {
     const invA = h.server.invoices[0];
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
     await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
-    h.server.createInvoice(500, 199000, "customer_reported"); // newer open B on server
+    h.server.createInvoice(500, 199000, "customer_reported");
     await h.userActivateTrial();
     await h.drainReq(h.pendingNet.find(r => r.kind === "trial"), { forceStatus: 200 });
     h.expectReq("GET", "/api/billing/overview", "overview_indep");
@@ -1309,6 +1697,7 @@ const forcedScenarios = {
     const ov = h.pendingNet.find(r => r.kind === "overview_indep");
     await h.drainReq(ov, { forceStatus: 200 });
     if (h.getEl("invTransferCodeDisplay").textContent !== invA.transfer_code) h.failCheck("I1_CODE", "M3: overview(B) must not overwrite pending A");
+    h.verifyAllCheckPoints("FORCED-m3Schedule999");
   },
 
   // [FORCED-M6-BACKOFF]: poll A in flight -> create B -> poll B held across 5s (<10s) -> A fails 503 -> B fails 1..5 (5s) -> B fails 6th (30s) -> fails to 20 -> Retry resets to 5s!
@@ -1321,42 +1710,50 @@ const forcedScenarios = {
     await h.userCreate(1);
     await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 201 });
     const stB1 = h.pendingNet.find(r => r.kind === "status_poll" && r.id !== stA.id);
-    await h.advanceClock(5000); // B still in flight (<10s) -> 0 extra GETs!
-    await h.drainReq(stA, { forceStatus: 503 }); // detached A fails -> must NOT add to B's pollFailures!
-    await h.drainReq(stB1, { forceStatus: 503 }); // B fail #1
+    await h.advanceClock(5000);
+    await h.drainReq(stA, { forceStatus: 503 });
+    await h.drainReq(stB1, { forceStatus: 503 });
     for (let fail = 2; fail <= 5; fail++) {
       await h.advanceClock(5000);
       await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 503 });
     }
-    // Fail #6 -> switches to 30000ms!
     await h.advanceClock(5000);
     await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 503 });
-    // Advance 5000ms -> 0 GETs because interval is now 30000ms!
-    await h.advanceClock(5000);
-    // Finish to 20 fails -> poll_stopped (0 timers)
+    await h.advanceClock(5000); // 0 GETs because interval is 30000ms
     for (let fail = 7; fail <= 20; fail++) {
       await h.advanceClock(fail === 7 ? 25000 : 30000);
       await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 503 });
     }
-    // Retry Poll -> resets pollFailures=0, fires 1 GET immediately, interval back to 5000ms!
     await h.userRetryPoll();
     await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 503 });
+    h.verifyAllCheckPoints("FORCED-m6Backoff");
   },
 
-  // [FORCED-REPORT-UNKNOWN]: held overview(pending) before POST -> report network error -> release overview(pending) while fresh status held -> warning stays -> fresh status clears!
+  // [FORCED-REPORT-UNKNOWN] (11 §2.5 X5):
+  // Hold BOTH a status(pending) AND overview(pending) sent BEFORE POST report-paid -> POST network error ->
+  // release stale overview(pending): warning MUST stay; release stale status(pending): warning MUST stay (catches B:888!);
+  // next poll 503: warning MUST stay; fresh 200 status after reportUnknownAtSeq: warning MUST disappear (catches B:889!)
   async reportUnknown(code) {
     const h = createHarness(9007, { code });
     await h.initFlush();
+    const invA = { ...h.server.invoices[0], status: "pending" };
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
-    await h.userRetryOverview(); // held overview(pending) sent BEFORE POST
+    await h.advanceClock(5000); // sends stale status(pending) BEFORE POST!
+    const staleSt = h.pendingNet.find(r => r.kind === "status_poll");
+    await h.userRetryOverview(); // sends stale overview(pending) BEFORE POST!
     const staleOv = h.pendingNet.find(r => r.kind === "overview_indep");
     await h.stepOneReq(staleOv); // READ_WALLET
     await h.stepOneReq(staleOv); // READ_ACTIVE (A pending)
+
     await h.userReport();
-    await h.drainReq(h.pendingNet.find(r => r.kind === "report"), { networkError: true }); // sets reportUnknown=true, fires fresh status!
-    const freshSt = h.pendingNet.find(r => r.kind === "status_poll");
-    await h.drainReq(staleOv, { forceStatus: 200 }); // stale overview(pending) MUST NOT clear reportUnknown!
-    await h.drainReq(freshSt, { forceStatus: 200 }); // fresh status(pending) CLEARS reportUnknown!
+    await h.drainReq(h.pendingNet.find(r => r.kind === "report"), { networkError: true }); // sets reportUnknown=true, reportUnknownAtSeq=seq!
+    await h.drainReq(staleOv, { forceStatus: 200 }); // stale overview(pending) MUST NOT clear reportUnknown (catches B:249)!
+    await h.drainReq(staleSt, { forceStatus: 200, forceInvoice: invA }); // stale status(pending, seq <= reportUnknownAtSeq) MUST NOT clear reportUnknown (catches B:888)!
+    await h.advanceClock(5000); // sends fresh status #1 (seq > reportUnknownAtSeq)
+    await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 503 }); // 503 -> warning MUST stay!
+    await h.advanceClock(5000); // sends fresh status #2 (seq > reportUnknownAtSeq)
+    await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 200, forceInvoice: invA }); // fresh 200 -> warning MUST disappear (catches B:889)!
+    h.verifyAllCheckPoints("FORCED-reportUnknown");
   },
 
   // [FORCED-ROW4-EMPTY-CARD]: empty card + overview(A) while create holds lock -> stays empty; after createUnknown + Continue -> overview(A) still ignored!
@@ -1365,11 +1762,12 @@ const forcedScenarios = {
     await h.initFlush();
     const initOv = h.pendingNet.find(r => r.kind === "overview_indep");
     await h.userCreate(0);
-    await h.drainReq(initOv, { forceStatus: 200 }); // card MUST stay empty while create holds lock!
-    await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 500 }); // createUnknown + createdInSession
+    await h.drainReq(initOv, { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 500 });
     await h.userContinueUnknown();
     await h.userRetryOverview();
-    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 }); // card MUST stay empty because createdInSession=true!
+    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+    h.verifyAllCheckPoints("FORCED-row4EmptyCard");
   },
 
   // [FORCED-WALLET-AND-HISTORY-503-BEFORE-200]: newer 503 before older 200 for wallet AND history separately
@@ -1381,15 +1779,13 @@ const forcedScenarios = {
     await h.userRetryOverview();
     const newerOv = h.pendingNet.find(r => r.kind === "overview_indep" && r.id !== olderOv.id);
     await h.drainReq(newerOv, { forceStatus: 503 });
-    await h.drainReq(olderOv, { forceStatus: 200 }); // discarded -> stays '—'
+    await h.drainReq(olderOv, { forceStatus: 200 });
 
-    h.expectReq("GET", "/api/billing/invoices/history", "history");
-    h.getEl("btnReloadHistory").listeners.click[0]();
-    await flush();
-    h.assertQueueEmpty("reloadHistory");
+    await h.userReloadHistory();
     const newerHist = h.pendingNet.find(r => r.kind === "history" && r.id !== olderHist.id);
     await h.drainReq(newerHist, { forceStatus: 503 });
-    await h.drainReq(olderHist, { forceStatus: 200 }); // discarded -> stays error!
+    await h.drainReq(olderHist, { forceStatus: 200 });
+    h.verifyAllCheckPoints("FORCED-walletAndHistory503Before200");
   },
 
   // [FORCED-CREATE-201-NO-INV]: existing card A + create returns 201 without invoice.id -> createUnknown, hides QR & both codes, reloads history!
@@ -1399,6 +1795,7 @@ const forcedScenarios = {
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
     await h.userCreate(0);
     await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 201, forceBody: { ok: true } });
+    h.verifyAllCheckPoints("FORCED-create201NoInvoice");
   },
 
   // [FORCED-STEP3-REPORTED]: checks 4 steps on pending & customer_reported
@@ -1408,6 +1805,7 @@ const forcedScenarios = {
     await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
     await h.userReport();
     await h.drainReq(h.pendingNet.find(r => r.kind === "report"), { forceStatus: 200 });
+    h.verifyAllCheckPoints("FORCED-step3Reported");
   },
 
   // [FORCED-RANK-DOWNGRADE]: status(manual_review) arrives before report-paid(customer_reported) -> must NOT downgrade
@@ -1421,8 +1819,72 @@ const forcedScenarios = {
     await h.userReport();
     const rpA = h.pendingNet.find(r => r.kind === "report");
     h.server.flagManualReview(invA.id);
-    await h.drainReq(stA, { forceStatus: 200 }); // -> manual_review (rank 2)
-    await h.drainReq(rpA, { forceStatus: 200, forceInvoice: { ...invA, status: "customer_reported" } }); // rank 1 -> MUST be ignored!
+    await h.drainReq(stA, { forceStatus: 200 });
+    await h.drainReq(rpA, { forceStatus: 200, forceInvoice: { ...invA, status: "customer_reported" } });
+    h.verifyAllCheckPoints("FORCED-rankDowngrade");
+  },
+
+  // [FORCED-ACTIVE-REJECTED-VIA-POLL] (11 §2.1): currently displayed invoice A transitions to rejected via status poll -> check all 4 steps & history reload!
+  async activeRejectedViaPoll(code) {
+    const h = createHarness(9014, { code });
+    await h.initFlush();
+    const invA = h.server.invoices[0];
+    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+    h.server.reject(invA.id);
+    await h.advanceClock(5000);
+    await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+    h.verifyAllCheckPoints("FORCED-activeRejectedViaPoll");
+  },
+
+  // [FORCED-NOT-FOUND-NO-POLL-AFTER-400] (11 §2.5 X6): A pending -> poll 404 -> create 400+code -> sequence MUST be overview>history>status>create>history (no trailing status!)
+  async notFoundNoPollAfter400(code) {
+    const h = createHarness(9015, { code });
+    await h.initFlush();
+    await h.drainReq(h.pendingNet.find(r => r.kind === "overview_indep"), { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+    await h.advanceClock(5000);
+    await h.drainReq(h.pendingNet.find(r => r.kind === "status_poll"), { forceStatus: 404 });
+    await h.userCreate(0);
+    await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 400 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+    const seq = h.traceEvents.filter(e => e.type === "SEND").map(e =>
+      e.kind === "overview_indep" ? "overview" : e.kind === "status_poll" ? "status" : e.kind
+    ).join(">");
+    if (seq !== "overview>history>status>create>history") {
+      h.failCheck("X6_REQ_SEQ", `Expected overview>history>status>create>history, got ${seq}`);
+    }
+    h.verifyAllCheckPoints("FORCED-notFoundNoPollAfter400");
+  },
+
+  // [FORCED-CREATE-UNKNOWN-THEN-OPEN] (11 §2.5 X8): create 500 -> createUnknown -> open B from history -> banner hides, QR of B shows, write lock releases!
+  async createUnknownThenOpen(code) {
+    const h = createHarness(9016, {
+      code,
+      initialInvoices: [{ creditsGrant: 100, amountVnd: 10000 }, { creditsGrant: 200, amountVnd: 20000 }],
+    });
+    await h.initFlush();
+    const invA = h.server.invoices[0];
+    const invB = h.server.invoices[1];
+    const initOv = h.pendingNet.find(r => r.kind === "overview_indep");
+    await h.stepOneReq(initOv); // READ_WALLET
+    initOv.readActive();
+    initOv.activeSnap = { ...invA };
+    h.assertDomMatchesRef("READ_ACTIVE", `READ_ACTIVE:${initOv.id}`, `read_active#${initOv.id}`);
+    await h.stepOneReq(initOv, { forceStatus: 200 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+
+    await h.userCreate(0);
+    await h.drainReq(h.pendingNet.find(r => r.kind === "create"), { forceStatus: 500 });
+    await h.drainReq(h.pendingNet.find(r => r.kind === "history"), { forceStatus: 200 });
+    if (h.getEl("billCreateUnknownBanner").hidden !== false) h.failCheck("CREATE_UNKNOWN_BANNER", "Banner must be visible before open");
+
+    await h.userOpen(invB.id);
+    await h.drainReq(h.pendingNet.find(r => r.kind === "status_open"), { forceStatus: 200, forceInvoice: { ...invB, status: "pending" } });
+    if (h.getEl("billCreateUnknownBanner").hidden !== true) h.failCheck("CREATE_UNKNOWN_BANNER", "Banner must hide after opening B");
+    if (h.getEl("invQrImage").src !== invB.qr_url) h.failCheck("I1_QR", "QR of B must be shown after open");
+    h.verifyAllCheckPoints("FORCED-createUnknownThenOpen");
   },
 };
 
@@ -1432,20 +1894,23 @@ for (const [k, fn] of Object.entries(forcedScenarios)) {
 }
 console.log(`PASS [FORCED]: All ${forcedLabels.length} forced scenarios passed on original B: ${forcedLabels.join(", ")}.`);
 
-// Run 300 random seeds (including seed 485 regression!) + 4x25 directed multi-schedule seeds
-const RANDOM_SEEDS = 500;
-const EXTRA_REGRESSION_SEEDS = [];
+// Run 520 random seeds + 4x25 directed multi-schedule seeds (11 §2.1 & §2.4)
+const RANDOM_SEEDS = 520;
 const randomHits = { p11: 0, p12: 0, p13: 0, p14: 0 };
 const directedHits = { p11: 0, p12: 0, p13: 0, p14: 0 };
-const distinctSigs = { p11: new Set(), p12: new Set(), p13: new Set(), p14: new Set() };
+const randomDistinctSigs = { p11: new Set(), p12: new Set(), p13: new Set(), p14: new Set() };
+const directedDistinctSigs = { p11: new Set(), p12: new Set(), p13: new Set(), p14: new Set() };
 const samples = {};
 
-for (const s of [...Array.from({ length: RANDOM_SEEDS }, (_, i) => i + 1), ...EXTRA_REGRESSION_SEEDS]) {
-  const { hits, sig } = await runRandomSeed(s);
+for (let s = 1; s <= RANDOM_SEEDS; s++) {
+  const { hits, sigs } = await runRandomSeed(s);
+  if (s === 123 && hits.p13) {
+    failSummary("CHAIN_NEG_SEED123", "Regression: real random seed 123 must NOT match P1.3!", { seed: 123, hits });
+  }
   for (const k of ["p11", "p12", "p13", "p14"]) {
     if (hits[k]) {
       randomHits[k]++;
-      distinctSigs[k].add(sig);
+      randomDistinctSigs[k].add(sigs[k]);
       if (!samples[k]) samples[k] = s;
     }
   }
@@ -1455,29 +1920,35 @@ for (const [key, base] of [["p11", 1000], ["p12", 2000], ["p13", 3000], ["p14", 
   for (let v = 0; v < 5; v++) {
     for (let rep = 0; rep < 5; rep++) {
       const s = base + v * 10 + rep + 1;
-      const { hits, sig } = await runDirectedChain(key, v, s);
-      assert.equal(hits[key], true, `Directed ${key} variant=${v} seed=${s} did not satisfy shared chain detector!`);
+      const { hits, sigs } = await runDirectedChain(key, v, s);
+      if (hits[key] !== true) {
+        failSummary("DIRECTED_CHAIN_MISS", `Directed ${key} variant=${v} seed=${s} did not satisfy strict chain detector!`, { key, v, s, hits });
+      }
       directedHits[key]++;
-      distinctSigs[key].add(sig);
+      directedDistinctSigs[key].add(sigs[key]);
       if (!samples[key]) samples[key] = s;
     }
   }
 }
 
-assert.ok(timeoutStats["10000"] > 0, `Expected real 10000ms GET timeouts > 0`);
-assert.ok(timeoutStats["20000"] > 0, `Expected real 20000ms POST timeouts > 0`);
+if (!(timeoutStats["10000"] > 0)) failSummary("TIMEOUT_10S_MISSING", "Expected real 10000ms GET timeouts > 0", timeoutStats);
+if (!(timeoutStats["20000"] > 0)) failSummary("TIMEOUT_20S_MISSING", "Expected real 20000ms POST timeouts > 0", timeoutStats);
 for (const k of ["p11", "p12", "p13", "p14"]) {
-  assert.ok(directedHits[k] + randomHits[k] >= 20, `${k} total hits must be >= 20`);
-  assert.ok(distinctSigs[k].size >= 5, `${k} distinct schedules must be >= 5, got ${distinctSigs[k].size}`);
+  if (directedHits[k] + randomHits[k] < 20) {
+    failSummary("COVERAGE_LOW", `${k} total hits must be >= 20`, { k, directed: directedHits[k], random: randomHits[k] });
+  }
+  if (directedDistinctSigs[k].size < 5) {
+    failSummary("DIRECTED_DISTINCT_LOW", `${k} directed distinct schedules must be >= 5, got ${directedDistinctSigs[k].size}`, { k, directedDistinct: directedDistinctSigs[k].size });
+  }
 }
 
-console.log(`PASS [FUZZ]: ${RANDOM_SEEDS + EXTRA_REGRESSION_SEEDS.length} random (incl. seed 485) + 100 directed seeds passed expected-queue & independent RefModel checks. Timeouts: ${JSON.stringify(timeoutStats)}.`);
+console.log(`PASS [FUZZ]: ${RANDOM_SEEDS} random (incl. seed 485) + 100 directed seeds passed expected-queue, dual check-point ledger & independent RefModel checks. Timeouts: ${JSON.stringify(timeoutStats)}.`);
 for (const k of ["p11", "p12", "p13", "p14"]) {
-  console.log(`  COVERAGE [${k.toUpperCase()}]: directed=${directedHits[k]}, distinct_schedules=${distinctSigs[k].size}, random_hits=${randomHits[k]}, sample_seed=${samples[k]}`);
+  console.log(`  COVERAGE [${k.toUpperCase()}]: directed=${directedHits[k]}, directed_distinct=${directedDistinctSigs[k].size}, random_hits=${randomHits[k]}, random_distinct=${randomDistinctSigs[k].size}, sample_seed=${samples[k]}`);
 }
 
 // ---------------------------------------------------------------------------
-// 5. Complete Mutation Table (03 §2, §3.1, §3.2, §4 + 05 §2-3)
+// 5. Complete Mutation Table (03 §2, §3.1, §3.2, §4 + 05 §2-3 + 11 §2.1, §2.5, §2.6)
 // ---------------------------------------------------------------------------
 const MUTATION_TABLE = [
   {
@@ -1493,13 +1964,31 @@ const MUTATION_TABLE = [
     caseName: "FORCED-step3Reported", run: (c) => forcedScenarios.step3Reported(c),
   },
   {
+    name: "verifying_pill_text", line: "B:666", suite: "F", expectedCode: "PILL_MISMATCH",
+    target: "            pill.innerHTML = '<i class=\"fa-solid fa-spinner fa-spin\"></i> Đã nhận tiền, đang cập nhật số dư';",
+    replacement: "            pill.innerHTML = '<i class=\"fa-solid fa-spinner fa-spin\"></i> WRONG';",
+    caseName: "directed_p11#1001", run: (c) => runDirectedChain("p11", 0, 1001, { code: c }),
+  },
+  {
+    name: "rejected_step4_ok", line: "B:429", suite: "F", expectedCode: "STEP_MISMATCH",
+    target: "            setWait(s4, '4. Chưa kích hoạt', 'fa-ban');",
+    replacement: "            setOk(s4, '4. Quyền lợi đã kích hoạt!', 'fa-trophy');",
+    caseName: "FORCED-activeRejectedViaPoll", run: (c) => forcedScenarios.activeRejectedViaPoll(c),
+  },
+  {
     name: "M6_old_poll_adds_failure", line: "B:860-862", suite: "F", expectedCode: "M6_POLL_INTERVAL",
     target: "        if (view.poll !== token) {\n            return;\n        }",
     replacement: "        if (view.poll !== token) {\n            setView({ pollFailures: view.pollFailures + 1 });\n            return;\n        }",
     caseName: "FORCED-m6Backoff", run: (c) => forcedScenarios.m6Backoff(c),
   },
   {
-    name: "write_lock_create", line: "B:917", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
+    name: "poll_token_bypass", line: "B:860", suite: "F", expectedCode: "NOTICE_MISMATCH",
+    target: "        if (view.poll !== token) {",
+    replacement: "        if (false && view.poll !== token) {",
+    caseName: "directed_p14#4001", run: (c) => runDirectedChain("p14", 0, 4001, { code: c }),
+  },
+  {
+    name: "write_lock_create", line: "B:916", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
     target: "        if (view.write !== null || view.createUnknown) return;",
     replacement: "        if (view.createUnknown) return;",
     caseName: "FORCED-createLock", run: (c) => forcedScenarios.createLock(c),
@@ -1517,7 +2006,7 @@ const MUTATION_TABLE = [
     caseName: "FORCED-noPollDuringWrite", run: (c) => forcedScenarios.noPollDuringWrite(c),
   },
   {
-    name: "double_get_in_tick", line: "B:855", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
+    name: "double_get_in_tick", line: "B:857", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
     target: "            : await fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(targetId)}/status`, { method: 'GET', timeoutMs: GET_TIMEOUT_MS });",
     replacement: "            : (fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(targetId)}/status`, { method: 'GET', timeoutMs: GET_TIMEOUT_MS }), await fetchJsonWithTimeout(`/api/billing/invoices/${encodeURIComponent(targetId)}/status`, { method: 'GET', timeoutMs: GET_TIMEOUT_MS }));",
     caseName: "FORCED-m6Backoff", run: (c) => forcedScenarios.m6Backoff(c),
@@ -1529,31 +2018,55 @@ const MUTATION_TABLE = [
     caseName: "FORCED-reportUnknown", run: (c) => forcedScenarios.reportUnknown(c),
   },
   {
+    name: "report_unknown_drop_seq_check", line: "B:888", suite: "F", expectedCode: "NOTICE_MISMATCH",
+    target: "if (view.reportUnknown && view.reportUnknownAtSeq !== null && ticket.seq > view.reportUnknownAtSeq) {",
+    replacement: "if (view.reportUnknown && view.reportUnknownAtSeq !== null) {",
+    caseName: "FORCED-reportUnknown", run: (c) => forcedScenarios.reportUnknown(c),
+  },
+  {
+    name: "report_unknown_stuck_true", line: "B:889", suite: "F", expectedCode: "NOTICE_MISMATCH",
+    target: "                    patch.reportUnknown = false;\n                    patch.reportUnknownAtSeq = null;",
+    replacement: "                    patch.reportUnknown = true;\n                    patch.reportUnknownAtSeq = null;",
+    caseName: "FORCED-reportUnknown", run: (c) => forcedScenarios.reportUnknown(c),
+  },
+  {
     name: "report_unknown_hide", line: "B:729-730", suite: "F", expectedCode: "NOTICE_MISMATCH",
     target: "        } else if (view.reportUnknown) {\n            pollHtml = `<span style=\"color:#b45309;\"><i class=\"fa-solid fa-triangle-exclamation\"></i> Chưa rõ đã ghi nhận hay chưa, hệ thống đang kiểm tra lại trạng thái phiếu (mỗi ${sec} giây)…</span>`;",
     replacement: "        } else if (false && view.reportUnknown) {\n            pollHtml = '';",
     caseName: "FORCED-reportUnknown", run: (c) => forcedScenarios.reportUnknown(c),
   },
   {
-    name: "open_wrong_id", line: "B:1006-1007", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
+    name: "not_found_poll_after_400", line: "B:844", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
+    target: "            view.notice === 'not_found'",
+    replacement: "            false",
+    caseName: "FORCED-notFoundNoPollAfter400", run: (c) => forcedScenarios.notFoundNoPollAfter400(c),
+  },
+  {
+    name: "open_keep_create_unknown", line: "B:212", suite: "F", expectedCode: "CREATE_UNKNOWN_BANNER",
+    target: "            if (!view.invoice || view.invoice.id !== invoice.id) {\n                placeInvoice(invoice);\n                view.createdInSession = true;\n                view.createUnknown = false;",
+    replacement: "            if (!view.invoice || view.invoice.id !== invoice.id) {\n                placeInvoice(invoice);\n                view.createdInSession = true;",
+    caseName: "FORCED-createUnknownThenOpen", run: (c) => forcedScenarios.createUnknownThenOpen(c),
+  },
+  {
+    name: "open_wrong_id", line: "B:1006-1007", suite: "F", expectedCode: "I1_CODE",
     target: "            } else if (res.data.invoice.id !== id) {\n                if (window.showToast) window.showToast('Phản hồi không khớp mã phiếu.', 'error');",
     replacement: "            } else if (false && res.data.invoice.id !== id) {\n                if (window.showToast) window.showToast('Phản hồi không khớp mã phiếu.', 'error');",
     caseName: "FORCED-openTable", run: (c) => forcedScenarios.openTable(c),
   },
   {
-    name: "open_terminal", line: "B:1008-1009", suite: "F", expectedCode: "REQ_EXTRA_OR_MISMATCH",
+    name: "open_terminal", line: "B:1008-1009", suite: "F", expectedCode: "I1_CODE",
     target: "            } else if (res.data.invoice.status === 'approved' || res.data.invoice.status === 'rejected') {\n                if (window.showToast) window.showToast('Phiếu này đã hoàn tất', 'info');",
     replacement: "            } else if (false && (res.data.invoice.status === 'approved' || res.data.invoice.status === 'rejected')) {\n                if (window.showToast) window.showToast('Phiếu này đã hoàn tất', 'info');",
     caseName: "FORCED-openTable", run: (c) => forcedScenarios.openTable(c),
   },
   {
-    name: "open_forget_unlock", line: "B:1014", suite: "F", expectedCode: "REQ_MISSING",
+    name: "open_forget_unlock", line: "B:1014", suite: "F", expectedCode: "I3_REPORT_BTN",
     target: "        } finally {\n            if (view.write === token) setView({ write: null });\n            loadInvoicesHistory();\n            runTick();\n        }\n    }",
     replacement: "        } finally {\n            loadInvoicesHistory();\n            runTick();\n        }\n    }",
-    caseName: "FORCED-openTable", run: (c) => forcedScenarios.openTable(c),
+    caseName: "FORCED-openTable(503)", run: (c) => forcedScenarios.openTable(c, ["503"]),
   },
   {
-    name: "M3_diff_id", line: "B:231", suite: "F+U", expectedCode: "I1_CODE",
+    name: "M3_diff_id", line: "B:231", suite: "F (U: xem GATE-diffId)", expectedCode: "I1_CODE",
     target: "        if (invoice.id !== view.invoice.id) {",
     replacement: "        if (false && invoice.id !== view.invoice.id) {",
     caseName: "FORCED-m3Schedule999", run: (c) => forcedScenarios.m3Schedule999(c),
@@ -1571,10 +2084,20 @@ const MUTATION_TABLE = [
     caseName: "FORCED-row4EmptyCard", run: (c) => forcedScenarios.row4EmptyCard(c),
   },
   {
-    name: "rank_downgrade", line: "B:244", suite: "F+U", expectedCode: "PILL_MISMATCH",
+    name: "rank_downgrade", line: "B:244", suite: "F (U: xem GATE-rank)", expectedCode: "PILL_MISMATCH",
     target: "        if (newRank < curRank) {",
     replacement: "        if (false && newRank < curRank) {",
     caseName: "FORCED-rankDowngrade", run: (c) => forcedScenarios.rankDowngrade(c),
+  },
+  {
+    name: "rank_downgrade_random", line: "B:244", suite: "F", expectedCode: "PILL_MISMATCH",
+    target: "        if (newRank < curRank) {",
+    replacement: "        if (false && newRank < curRank) {",
+    caseName: "random(1..520)",
+    skipOriginalCheck: true, // already verified across all 520 seeds above
+    run: async (c) => {
+      for (let s = 1; s <= RANDOM_SEEDS; s++) await runRandomSeed(s, { code: c });
+    },
   },
   {
     name: "wallet_503_seq", line: "B:269-272", suite: "F", expectedCode: "I5_WALLET",
@@ -1618,9 +2141,7 @@ console.log("\n=== MUTATION VERIFICATION TABLE (F) ===");
 console.log("| Tên | Vị trí B | Bộ bắt | Mã mong đợi | Mã thực nhận | Ca/Hạt giống bắt |");
 console.log("| --- | --- | --- | --- | --- | --- |");
 for (const m of MUTATION_TABLE) {
-  // 1. Original B MUST pass
-  await m.run(billingJs);
-  // 2. Single-mutated B MUST fail with exact CheckError.checkCode
+  if (!m.skipOriginalCheck) await m.run(billingJs);
   const mutated = mutateBillingJs(billingJs, m.target, m.replacement);
   let actualErr = null;
   try {
@@ -1636,5 +2157,4 @@ for (const m of MUTATION_TABLE) {
   }
   console.log(`| ${m.name} | ${m.line} | ${m.suite} | ${m.expectedCode} | ${actualErr.checkCode} | ${m.caseName} |`);
 }
-console.log("| M4_epoch | B:193 | U (bị che ở F) | GATE_EPOCH_BLOCKED | GATE_EPOCH_BLOCKED | U:GATE-epoch |");
-console.log("\nALL HARDENED FUZZ, FORCED, SELF-CHECK & 22-MUTATION TESTS PASSED!");
+console.log(`\nALL HARDENED FUZZ, FORCED, SELF-CHECK & ${MUTATION_TABLE.length}-MUTATION TESTS PASSED!`);
