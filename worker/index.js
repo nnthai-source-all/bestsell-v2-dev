@@ -1690,6 +1690,9 @@ async function handleCreateOrder(request, env, storeId, hostCtx = null, url = nu
     if (!conflictCheck.ok) return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
     const expCheck = verifyExpectedStoreId(request, preParsedBody, hostCtx);
     if (!expCheck.ok) return errorResponse(expCheck.status, expCheck.code, expCheck.error);
+    if (!Array.isArray(preParsedBody?.items) || preParsedBody.items.length === 0 || preParsedBody.items.length > 50) {
+      return errorResponse(400, "INVALID_ITEMS", "Giỏ hàng phải có từ 1 đến 50 dòng sản phẩm hợp lệ.");
+    }
   }
   let meta = STORE_META[storeId];
   if (!meta && storeId) {

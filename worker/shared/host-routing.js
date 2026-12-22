@@ -47,17 +47,18 @@ function isCloudflareRequest(request) {
 
 function allowLocalTestHosts(request, env) {
   if (isCloudflareRequest(request)) return false;
-  if (String(env?.BESTSELL_DISALLOW_LOCAL_HOSTS || "").trim() === "1") return false;
-  if (String(env?.BESTSELL_ALLOW_LOCAL_TEST_HOSTS || "").trim() === "1") return true;
-  if (String(env?.BESTSELL_RUNTIME_ENV || "").trim().toLowerCase() === "local") return true;
-  return false;
+  return String(env?.BESTSELL_ALLOW_LOCAL_TEST_HOSTS || "").trim() === "1";
 }
 
-function allowLoopbackMainHost(request, env) {
+function allowLoopbackMainHost(request, env, url) {
   if (isCloudflareRequest(request)) return false;
-  if (String(env?.BESTSELL_DISALLOW_LOCAL_HOSTS || "").trim() === "1") return false;
   if (env && Object.prototype.hasOwnProperty.call(env, "__LOCAL_PEER_IS_LOOPBACK")) {
-    return env.__LOCAL_PEER_IS_LOOPBACK === true;
+    if (env.__LOCAL_PEER_IS_LOOPBACK !== true) return false;
+    // On serve-vps.mjs without explicit local-test flag, restrict loopback strictly to /api/health
+    if (!allowLocalTestHosts(request, env)) {
+      return url?.pathname === "/api/health";
+    }
+    return true;
   }
   return true;
 }
@@ -108,7 +109,7 @@ export async function classifyRequestHost(request, env, url, deps) {
   }
 
   const localAllowed = allowLocalTestHosts(request, env);
-  const loopbackAllowed = allowLoopbackMainHost(request, env);
+  const loopbackAllowed = allowLoopbackMainHost(request, env, url);
 
   // 1. Main host (production main domain; loopback separated from test hosts)
   if (

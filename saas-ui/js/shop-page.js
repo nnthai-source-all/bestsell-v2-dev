@@ -1443,7 +1443,7 @@
                     closeQuoteModal();
                     if (statusMsg) statusMsg.style.display = 'none';
                     if (btnSubmit) {
-                        btnSubmit.disabled = false;
+                        btnSubmit.disabled = hostMismatchLocked;
                         btnSubmit.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Gửi yêu cầu ngay';
                     }
                     const form = document.getElementById('quoteForm');
@@ -1462,7 +1462,7 @@
                 statusMsg.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> ' + err.message;
             }
             if (btnSubmit) {
-                btnSubmit.disabled = false;
+                btnSubmit.disabled = hostMismatchLocked;
                 btnSubmit.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Thử lại';
             }
         }
