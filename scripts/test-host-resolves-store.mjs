@@ -48,22 +48,35 @@ const mockAssets = {
 const env = { DB: d1, ASSETS: mockAssets, CSP_MODE: 'enforce' };
 
 // =========================================================================
-// 0. P1.2 Side-effect free check BEFORE any seeding (empty commerce tables)
+// 0. P1.2 Side-effect free check BEFORE any DDL, seed, or rate-limit
 // =========================================================================
 {
-  // Invalid POST b2b-quotes on thao-rita (compat) with wrong Origin or conflicting storeId must NOT seed DB
-  const r1 = await worker.fetch(new Request('https://thao-rita.bestsell.vn/api/public/b2b-quotes', {
-    method: 'POST',
-    headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expectedStoreId: 'thao-rita', customerName: 'X', customerPhone: '0901' }),
-  }), env);
-  assert.equal(r1.status, 403);
-  const r2 = await worker.fetch(new Request('https://thao-rita.bestsell.vn/api/public/b2b-quotes', {
-    method: 'POST',
-    headers: { Origin: 'https://thao-rita.bestsell.vn', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ storeId: 'shophongto', expectedStoreId: 'thao-rita', customerName: 'X', customerPhone: '0901' }),
-  }), env);
-  assert.equal(r2.status, 404);
+  let ddlCount = 0;
+  const countingDb = {
+    prepare(sql) {
+      if (/^\s*(CREATE|ALTER)\s+/i.test(sql)) ddlCount++;
+      return d1.prepare(sql);
+    },
+    batch(stmts) { return d1.batch(stmts); },
+  };
+  const countingEnv = { ...env, DB: countingDb };
+
+  // Invalid POST b2b-quotes: wrong Origin, conflicting storeId, null shop, null expectedStoreId (even with header), non-string customerName
+  const badQuotes = [
+    [403, 'INVALID_ORIGIN', { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, { expectedStoreId: 'thao-rita', customerName: 'X', customerPhone: '0901' }],
+    [404, 'STORE_MISMATCH', { Origin: 'https://thao-rita.bestsell.vn', 'Content-Type': 'application/json' }, { storeId: 'shophongto', expectedStoreId: 'thao-rita', customerName: 'X', customerPhone: '0901' }],
+    [400, 'INVALID_STORE_PARAM', { Origin: 'https://thao-rita.bestsell.vn', 'Content-Type': 'application/json' }, { shop: null, expectedStoreId: 'thao-rita', customerName: 'X', customerPhone: '0901' }],
+    [400, 'INVALID_EXPECTED_STORE', { Origin: 'https://thao-rita.bestsell.vn', 'X-BestSell-Expected-Store': 'thao-rita', 'Content-Type': 'application/json' }, { expectedStoreId: null, customerName: 'X', customerPhone: '0901' }],
+    [400, 'INVALID_FIELD_TYPE', { Origin: 'https://thao-rita.bestsell.vn', 'Content-Type': 'application/json' }, { expectedStoreId: 'thao-rita', customerName: 12345, customerPhone: '0901' }],
+  ];
+  for (const [expStatus, expCode, hdrs, payload] of badQuotes) {
+    const r = await worker.fetch(new Request('https://thao-rita.bestsell.vn/api/public/b2b-quotes', {
+      method: 'POST', headers: hdrs, body: JSON.stringify(payload),
+    }), countingEnv);
+    assert.equal(r.status, expStatus, `Expected ${expStatus} for ${expCode}, got ${r.status}`);
+    assert.equal((await r.json()).code, expCode);
+  }
+  assert.equal(ddlCount, 0, 'Rejected POST must not execute any CREATE/ALTER DDL');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id = 'thao-rita'").get().n, 0, 'Rejected POST must not trigger seedTenantCatalog');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM tenant_store_settings WHERE store_id = 'thao-rita'").get().n, 0);
 }
@@ -372,15 +385,15 @@ db.prepare(
     }
     assert.ok(imgUrls.size > 0, `${compatHost} must have images in catalog`);
     for (const rawImg of imgUrls) {
-      if (/^https?:\/\//i.test(rawImg)) continue;
-      const imgPath = rawImg.startsWith('/') ? rawImg : `/saas-ui/${rawImg}`;
-      const rImg = await worker.fetch(new Request(`https://${compatHost}${imgPath}`), env);
-      assert.equal(rImg.status, 200, `Image ${imgPath} on ${compatHost} returned ${rImg.status}`);
+      const resolved = new URL(rawImg, `https://${compatHost}/saas-ui/`);
+      if (resolved.origin !== `https://${compatHost}`) continue;
+      const rImg = await worker.fetch(new Request(resolved.href), env);
+      assert.equal(rImg.status, 200, `Image ${resolved.pathname} on ${compatHost} returned ${rImg.status}`);
       assert.match(rImg.headers.get('Content-Type') || '', /^image\//i);
     }
   }
 
-  // Studio published page with real image
+  // Studio published page with real image + Studio demos image
   const rStudio = await worker.fetch(new Request('https://studio-demo.bestsell.vn/'), env);
   assert.equal(rStudio.status, 200, `Studio error: ${await rStudio.clone().text()}`);
   const studioHtml = await rStudio.text();
@@ -388,6 +401,9 @@ db.prepare(
   const rStudioImg = await worker.fetch(new Request('https://studio-demo.bestsell.vn/assets/images/home-moc-vi-demo.png'), env);
   assert.equal(rStudioImg.status, 200);
   assert.match(rStudioImg.headers.get('Content-Type') || '', /^image\//i);
+  const rStudioDemoImg = await worker.fetch(new Request('https://studio-demo.bestsell.vn/saas-ui/demos/sdvico/images/sea-40.jpg'), env);
+  assert.equal(rStudioDemoImg.status, 200);
+  assert.match(rStudioDemoImg.headers.get('Content-Type') || '', /^image\//i);
 
   // P2: admin JS blocked on shop host; GLP blocked on RE host
   assert.equal((await worker.fetch(new Request('https://thao-rita.bestsell.vn/saas-ui/js/tenant-admin-page.js'), env)).status, 404);
@@ -405,12 +421,20 @@ db.prepare(
   // Disabled site_domains row -> 404
   assert.equal((await worker.fetch(new Request('https://disabled-shop.bestsell.vn/'), env)).status, 404);
 
-  // System subdomains (except www1/staging) -> 404 on ALL paths
-  for (const sysHost of ['admin.bestsell.vn', 'api.bestsell.vn', 'mail.bestsell.vn']) {
+  // System subdomains (including app; except www1/staging) -> 404 on ALL paths
+  for (const sysHost of ['admin.bestsell.vn', 'api.bestsell.vn', 'app.bestsell.vn', 'mail.bestsell.vn']) {
     for (const p of ['/', '/saas-ui/auth.html', '/api/auth/me', '/sitemap.xml']) {
       assert.equal((await worker.fetch(new Request(`https://${sysHost}${p}`), env)).status, 404, `Expected 404 on ${sysHost}${p}`);
     }
   }
+
+  // Inverted default: local test hosts (*.localhost, dev.bestsell.local) rejected by default, enabled with explicit flag
+  assert.equal((await worker.fetch(new Request('http://shophongto.localhost/'), env)).status, 404);
+  assert.equal((await worker.fetch(new Request('https://dev.bestsell.local/api/health'), env)).status, 404);
+  assert.equal((await worker.fetch(new Request('http://shophongto.localhost/'), { ...env, BESTSELL_ALLOW_LOCAL_TEST_HOSTS: '1' })).status, 302);
+  // Loopback health check works when peer is loopback, rejected when peer is non-loopback
+  assert.equal((await worker.fetch(new Request('http://127.0.0.1:3010/api/health'), { ...env, __LOCAL_PEER_IS_LOOPBACK: true })).status, 200);
+  assert.equal((await worker.fetch(new Request('http://127.0.0.1:3010/api/health'), { ...env, __LOCAL_PEER_IS_LOOPBACK: false })).status, 404);
 
   // DB error -> 503
   const brokenDb = { prepare() { return { bind() { return { async first() { throw new Error('SQLITE_BUSY'); } }; } }; } };
@@ -421,6 +445,129 @@ db.prepare(
   assert.equal(rOwnMedia.status, 200);
   assert.equal(rOwnMedia.headers.get('Cache-Control'), 'public, max-age=300');
   assert.equal((await worker.fetch(new Request(`https://alias-coffee.bestsell.vn/api/public/media/${otherMediaId}`), env)).status, 404);
+}
+
+// =========================================================================
+// 7. P0.2: DB without batch() -> 503 TRANSACTIONAL_WRITE_UNAVAILABLE on ALL 4 POSTs (0 rows written)
+// =========================================================================
+{
+  const noBatchDb = { prepare(sql) { return d1.prepare(sql); } };
+  const noBatchEnv = { ...env, DB: noBatchDb };
+  const posts = [
+    ['https://alias-coffee.bestsell.vn/api/public/stores/coffee-vn/orders', 'https://alias-coffee.bestsell.vn', { expectedStoreId: 'coffee-vn', items: [{ sku: 'CF-01', qty: 1 }], fulfillmentMethod: 'delivery', deliveryAddress: '123 Lê Lợi', customerName: 'NB', customerPhone: '0909111222', paymentMethod: 'COD' }],
+    ['https://alias-coffee.bestsell.vn/api/public/b2b-quotes', 'https://alias-coffee.bestsell.vn', { expectedStoreId: 'coffee-vn', customerName: 'NB', customerPhone: '0909111222' }],
+    [`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/leads`, 'https://izumi-city.bestsell.vn', { expectedStoreId: 'store-9a0850b7', name: 'NB', phone: '0909111222' }],
+    [`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/bookings`, 'https://izumi-city.bestsell.vn', { expectedStoreId: 'store-9a0850b7', name: 'NB', phone: '0909111222', scheduled_at: '2026-12-28T09:00:00.000Z' }],
+  ];
+  for (const [u, orig, body] of posts) {
+    const r = await worker.fetch(new Request(u, { method: 'POST', headers: { Origin: orig, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), noBatchEnv);
+    assert.equal(r.status, 503, `Expected 503 without batch() on ${u}, got ${r.status}`);
+    assert.equal((await r.json()).code, 'TRANSACTIONAL_WRITE_UNAVAILABLE');
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM staging_orders WHERE customer_name = 'NB'").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM b2b_quote_requests WHERE customer_name = 'NB'").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM re_leads WHERE name = 'NB'").get().n, 0);
+}
+
+// =========================================================================
+// 8. P1.6 Restored regression cases + P2 slug rename before batch + deals/routing check
+// =========================================================================
+{
+  // 8a. Unassigned / multi-label / invalid subdomains -> 404 across GET/HEAD/POST/DELETE
+  for (const badHost of ['unassigned-shop.bestsell.vn', 'a.b.bestsell.vn', '-bad.bestsell.vn']) {
+    for (const m of ['GET', 'HEAD', 'POST', 'DELETE']) {
+      assert.equal((await worker.fetch(new Request(`https://${badHost}/`, { method: m }), env)).status, 404);
+    }
+  }
+
+  // 8b. Alias host happy paths: redirect, catalog without query, order 201 (no Idempotency-Key), quote 201, stale tab 409 codes
+  const rAliasRoot = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/'), env);
+  assert.equal(rAliasRoot.status, 302);
+  assert.equal(rAliasRoot.headers.get('Location'), 'https://alias-coffee.bestsell.vn/saas-ui/shop.html');
+  const rAliasCat = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/catalog'), env);
+  assert.equal(rAliasCat.status, 200);
+  assert.equal((await rAliasCat.json()).storeId, 'coffee-vn');
+
+  const rMissingExp = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/b2b-quotes', {
+    method: 'POST', headers: { Origin: 'https://alias-coffee.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ customerName: 'NoExp', customerPhone: '0909111222' }),
+  }), env);
+  assert.equal(rMissingExp.status, 409);
+  assert.equal((await rMissingExp.json()).code, 'MISSING_EXPECTED_STORE');
+
+  const rStaleExp = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/b2b-quotes', {
+    method: 'POST', headers: { Origin: 'https://alias-coffee.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedStoreId: 'old-owner', customerName: 'StaleExp', customerPhone: '0909111222' }),
+  }), env);
+  assert.equal(rStaleExp.status, 409);
+  assert.equal((await rStaleExp.json()).code, 'STALE_STORE_CONTEXT');
+
+  const rOrderOk = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/stores/coffee-vn/orders', {
+    method: 'POST', headers: { Origin: 'https://alias-coffee.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      expectedStoreId: 'coffee-vn', items: [{ sku: 'CF-01', qty: 1 }],
+      fulfillmentMethod: 'delivery', deliveryAddress: '123 Lê Lợi, Q1', customerName: 'Happy Order', customerPhone: '0909555666', paymentMethod: 'COD',
+    }),
+  }), env);
+  assert.equal(rOrderOk.status, 201);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM staging_orders WHERE store_id = 'coffee-vn' AND customer_name = 'Happy Order'").get().n, 1);
+
+  const rQuoteOk = await worker.fetch(new Request('https://alias-coffee.bestsell.vn/api/public/b2b-quotes', {
+    method: 'POST', headers: { Origin: 'https://alias-coffee.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedStoreId: 'coffee-vn', customerName: 'Happy Quote', customerPhone: '0909555777' }),
+  }), env);
+  assert.equal(rQuoteOk.status, 201);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM b2b_quote_requests WHERE store_id = 'coffee-vn' AND customer_name = 'Happy Quote'").get().n, 1);
+
+  // 8c. Blocked admin/auth/sitemap paths + main shortcut preserved
+  for (const p of ['/sitemap.xml', '/api/auth/me', '/api/tenant/catalog', '/saas-ui/auth.html', '/saas-ui/commerce.html', '/admin', '/login']) {
+    assert.equal((await worker.fetch(new Request(`https://alias-coffee.bestsell.vn${p}`), env)).status, 404);
+  }
+  const rMainShortcut = await worker.fetch(new Request('https://bestsell.vn/shop/shophongto'), env);
+  assert.equal(rMainShortcut.status, 302);
+  assert.equal(rMainShortcut.headers.get('Location'), 'https://bestsell.vn/saas-ui/shop.html?shop=shophongto');
+
+  // 8d. Lead standalone pre-batch race checks deals + tenant_routing_settings stay clean (0 new rows)
+  const dealsBefore = db.prepare("SELECT COUNT(*) AS n FROM deals").get().n;
+  let leadMutated = false;
+  const leadRaceDb = {
+    prepare(sql) { return d1.prepare(sql); },
+    async batch(stmts) {
+      if (!leadMutated) {
+        leadMutated = true;
+        db.prepare("UPDATE site_domains SET dns_status = 'failed' WHERE domain = 'izumi-city.bestsell.vn'").run();
+      }
+      return await d1.batch(stmts);
+    },
+  };
+  const rLeadRace = await worker.fetch(new Request(`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/leads`, {
+    method: 'POST', headers: { Origin: 'https://izumi-city.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedStoreId: 'store-9a0850b7', name: 'Race Lead', phone: '0909444555' }),
+  }), { ...env, DB: leadRaceDb });
+  assert.equal(rLeadRace.status, 409);
+  assert.equal((await rLeadRace.json()).code, 'HOST_MAPPING_CHANGED');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM re_leads WHERE name = 'Race Lead'").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM deals").get().n, dealsBefore);
+  db.prepare("UPDATE site_domains SET dns_status = 'verified' WHERE domain = 'izumi-city.bestsell.vn'").run();
+
+  // 8e. P2: Slug renamed right before batch -> re_leads records LIVE slug consistently!
+  let slugRenamed = false;
+  const slugRaceDb = {
+    prepare(sql) { return d1.prepare(sql); },
+    async batch(stmts) {
+      if (!slugRenamed) {
+        slugRenamed = true;
+        db.prepare("UPDATE re_projects SET slug = 'izumi-city-v2' WHERE project_id = ?").run(reProjId1);
+      }
+      return await d1.batch(stmts);
+    },
+  };
+  const rSlugLead = await worker.fetch(new Request(`https://izumi-city.bestsell.vn/api/public/re-projects/store-9a0850b7/${reProjId1}/leads`, {
+    method: 'POST', headers: { Origin: 'https://izumi-city.bestsell.vn', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedStoreId: 'store-9a0850b7', name: 'Slug Rename Lead', phone: '0909333222' }),
+  }), { ...env, DB: slugRaceDb });
+  assert.equal(rSlugLead.status, 201);
+  assert.equal(db.prepare("SELECT slug FROM re_leads WHERE name = 'Slug Rename Lead'").get().slug, 'izumi-city-v2');
 }
 
 console.log('PASS: ALL PHASE 1 HOST-RESOLVES-STORE TESTS PASSED (P0.1, P0.2, P1.1-P1.6, P2; 0 wrong-tenant rows)!');
