@@ -105,9 +105,24 @@ const billingJs = readFileSync(join(ROOT, "saas-ui/js/billing-page.js"), "utf8")
 // Harness
 // ---------------------------------------------------------------------------
 function mutateBillingJs(source, target, replacement) {
-  const parts = source.split(target);
+  const normSrc = source.replace(/\r\n/g, "\n");
+  const normTarget = target.replace(/\r\n/g, "\n");
+  const parts = normSrc.split(normTarget);
   assert.equal(parts.length - 1, 1, `Mutation target must match EXACTLY ONCE (found ${parts.length - 1}): ${target}`);
   return parts.join(replacement);
+}
+
+class CheckError extends Error {
+  constructor(checkCode, message) {
+    super(`[${checkCode}] ${message}`);
+    this.checkCode = checkCode;
+  }
+}
+
+function checkEqual(actual, expected, checkCode, message) {
+  if (actual !== expected) {
+    throw new CheckError(checkCode, `${message} (actual=${JSON.stringify(actual)}, expected=${JSON.stringify(expected)})`);
+  }
 }
 
 function makeElement(id = "", attrs = {}) {
@@ -854,6 +869,7 @@ console.log("PASS [F-3]: P1.2 verified for approved AND manual_review continuing
   assert.equal(sb.api.getState().view.notice, "poll_stopped");
   assert.ok(sb.getEl("invPollingStatus").innerHTML.includes("Chưa rõ đã ghi nhận hay chưa"));
   assert.equal(sb.getEl("btnRetryPoll").hidden, false);
+  assert.equal(sb.getEl("btnRetryPoll").disabled, false, "32/03 §5: btnRetryPoll must be enabled before clicking");
   // Click Retry Poll -> resumes and clears reportUnknown when status returns!
   sb.getEl("btnRetryPoll").listeners.click[0]();
   await flush();
@@ -1130,9 +1146,10 @@ console.log("PASS [F-3]: P1.2 verified for approved AND manual_review continuing
 }
 
 // ---------------------------------------------------------------------------
-// F-10: All 5 Gate Fault-Injection Verifications (normal PASS, in-memory mutation FAIL with exact expected substring)
+// F-10: All 7 Gate Fault-Injection Verifications in U (exact CheckError.checkCode match, no substring matching!)
 // ---------------------------------------------------------------------------
-async function verifyGateMutation(name, target, replacement, runCaseFn, expectedErrorSubstring) {
+const uMutationResults = [];
+async function verifyGateMutation(name, lineHint, target, replacement, runCaseFn, expectedCode) {
   await runCaseFn(billingJs);
   const mutated = mutateBillingJs(billingJs, target, replacement);
   let actualErr = null;
@@ -1141,26 +1158,29 @@ async function verifyGateMutation(name, target, replacement, runCaseFn, expected
   } catch (err) {
     actualErr = err;
   }
-  assert.ok(actualErr && String(actualErr.message).includes(expectedErrorSubstring),
-    `Mutation [${name}] expected failure containing "${expectedErrorSubstring}", got: ${actualErr ? actualErr.message : "NO ERROR"}`);
-  console.log(`PASS [GATE-${name}]: Normal passed; in-memory mutation failed as expected ("${expectedErrorSubstring}").`);
+  assert.ok(actualErr instanceof CheckError, `Mutation [${name}] threw non-CheckError: ${actualErr ? actualErr.stack || actualErr.message : "NO ERROR"}`);
+  assert.equal(actualErr.checkCode, expectedCode, `Mutation [${name}] expected checkCode=${expectedCode}, got ${actualErr.checkCode}: ${actualErr.message}`);
+  uMutationResults.push({ name, lineHint, suite: "U", expectedCode, actualCode: actualErr.checkCode });
+  console.log(`PASS [GATE-${name}]: Normal passed; in-memory mutation (${lineHint}) failed with exact checkCode=${actualErr.checkCode}.`);
 }
 
 await verifyGateMutation(
   "epoch",
+  "B:193",
   "if ((source === 'status' || source === 'overview') && (!ticket || ticket.epoch !== view.epoch)) {",
   "if (false && (source === 'status' || source === 'overview') && (!ticket || ticket.epoch !== view.epoch)) {",
   async (code) => {
     const B = mkInv("g_ep", "customer_reported");
     const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }) });
     await flush();
-    assert.equal(sb.api.applyInvoice("status", { ...B, status: "approved" }, { epoch: sb.api.getState().view.epoch - 1, seq: 999 }).applied, false, "GATE_EPOCH_BLOCKED");
+    checkEqual(sb.api.applyInvoice("status", { ...B, status: "approved" }, { epoch: sb.api.getState().view.epoch - 1, seq: 999 }).applied, false, "GATE_EPOCH_BLOCKED", "Stale epoch must be rejected");
   },
   "GATE_EPOCH_BLOCKED"
 );
 
 await verifyGateMutation(
   "diffId",
+  "B:231",
   "if (invoice.id !== view.invoice.id) {",
   "if (false && invoice.id !== view.invoice.id) {",
   async (code) => {
@@ -1168,26 +1188,28 @@ await verifyGateMutation(
     const A = mkInv("g_id_a", "approved");
     const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }) });
     await flush();
-    assert.equal(sb.api.applyInvoice("status", A, { epoch: sb.api.getState().view.epoch, seq: 999 }).applied, false, "GATE_DIFF_ID_BLOCKED");
+    checkEqual(sb.api.applyInvoice("status", A, { epoch: sb.api.getState().view.epoch, seq: 999 }).applied, false, "GATE_DIFF_ID_BLOCKED", "Different id must be rejected");
   },
   "GATE_DIFF_ID_BLOCKED"
 );
 
 await verifyGateMutation(
   "rank",
+  "B:244",
   "if (newRank < curRank) {",
   "if (false && newRank < curRank) {",
   async (code) => {
     const B = mkInv("g_rk", "manual_review");
     const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [] }) });
     await flush();
-    assert.equal(sb.api.applyInvoice("report", { ...B, status: "customer_reported" }, null).applied, false, "GATE_RANK_BLOCKED");
+    checkEqual(sb.api.applyInvoice("report", { ...B, status: "customer_reported" }, null).applied, false, "GATE_RANK_BLOCKED", "Rank downgrade must be rejected");
   },
   "GATE_RANK_BLOCKED"
 );
 
 await verifyGateMutation(
   "pollToken",
+  "B:860",
   "if (view.poll !== token) {",
   "if (false && view.poll !== token) {",
   async (code) => {
@@ -1211,13 +1233,14 @@ await verifyGateMutation(
     await flush();
     releaseStA();
     await flush();
-    assert.equal(sb.api.getState().view.pollFailures, 0, "GATE_POLL_TOKEN_BLOCKED");
+    checkEqual(sb.api.getState().view.pollFailures, 0, "GATE_POLL_TOKEN_BLOCKED", "Detached poll must not increment pollFailures");
   },
   "GATE_POLL_TOKEN_BLOCKED"
 );
 
 await verifyGateMutation(
   "approvedAtSeq",
+  "B:305",
   "if (ok && view.phase === 'verifying' && view.approvedAtSeq !== null && ticket.seq > view.approvedAtSeq) {",
   "if (ok && view.phase === 'verifying') {",
   async (code) => {
@@ -1244,18 +1267,52 @@ await verifyGateMutation(
     await flush();
     await sb.clock.advance(5000);
     await flush();
-    assert.equal(sb.api.getState().view.phase, "verifying");
+    checkEqual(sb.api.getState().view.phase, "verifying", "PRE_VERIFYING", "Expected verifying");
     releaseEarly();
     await pEarly;
     await flush();
-    assert.equal(sb.api.getState().view.phase, "verifying", "GATE_APPROVED_SEQ_BLOCKED");
-    assert.equal(sb.toasts.filter(t => t.type === "success").length, 0);
+    checkEqual(sb.api.getState().view.phase, "verifying", "GATE_APPROVED_SEQ_BLOCKED", "Early overview must not complete verifying");
+    checkEqual(sb.toasts.filter(t => t.type === "success").length, 0, "GATE_APPROVED_SEQ_TOAST", "No premature toast");
     releaseVerify();
     await flush();
-    assert.equal(sb.api.getState().view.phase, "done");
-    assert.equal(sb.toasts.filter(t => t.type === "success").length, 1);
+    checkEqual(sb.api.getState().view.phase, "done", "POST_VERIFY_DONE", "Expected done after verify overview");
+    checkEqual(sb.toasts.filter(t => t.type === "success").length, 1, "POST_VERIFY_TOAST", "Expected 1 toast");
   },
   "GATE_APPROVED_SEQ_BLOCKED"
 );
 
-console.log("ALL BILLING UI PHASE-2 FIXED & 5-GATE MUTATION TESTS PASSED!");
+// 05 §2: Open same id downgrade (B:209)
+await verifyGateMutation(
+  "openSameIdDowngrade",
+  "B:209",
+  "if (!view.invoice || view.invoice.id !== invoice.id) {",
+  "if (true) {",
+  async (code) => {
+    const B = mkInv("g_osid", "customer_reported");
+    const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: B })) : jsonResp(200, { ok: true, invoices: [B] }) });
+    await flush();
+    checkEqual(sb.api.applyInvoice("open", { ...B, status: "pending" }, null).applied, false, "GATE_OPEN_SAME_ID_DOWNGRADE", "Open same id must not downgrade");
+    checkEqual(sb.api.getState().view.invoice.status, "customer_reported", "GATE_OPEN_SAME_ID_STATUS", "Status must stay customer_reported");
+    checkEqual(sb.getEl("btnReportPaid").disabled, true, "GATE_OPEN_SAME_ID_BTN", "Report button must stay disabled");
+  },
+  "GATE_OPEN_SAME_ID_DOWNGRADE"
+);
+
+// 03 §4 / 04 P2: Terminal swap approved -> rejected (same rank 3, B:236)
+await verifyGateMutation(
+  "terminalSwap",
+  "B:236",
+  "if (view.invoice.status === 'approved' || view.invoice.status === 'rejected') {",
+  "if (false && (view.invoice.status === 'approved' || view.invoice.status === 'rejected')) {",
+  async (code) => {
+    const A = mkInv("g_term", "approved");
+    const sb = createSandbox({ code, fetchImpl: async (p) => p === "/api/billing/overview" ? jsonResp(200, okOverview({ activeInvoice: A })) : jsonResp(200, { ok: true, invoices: [A] }) });
+    await flush();
+    const res = sb.api.applyInvoice("status", { ...A, status: "rejected" }, { epoch: sb.api.getState().view.epoch, seq: 999 });
+    checkEqual(res.applied, false, "GATE_TERMINAL_SWAP", "Terminal approved must not swap to rejected");
+    checkEqual(sb.api.getState().view.invoice.status, "approved", "GATE_TERMINAL_SWAP_STATUS", "Status must stay approved");
+  },
+  "GATE_TERMINAL_SWAP"
+);
+
+console.log("ALL BILLING UI PHASE-2 FIXED & 7-GATE MUTATION TESTS PASSED!");
