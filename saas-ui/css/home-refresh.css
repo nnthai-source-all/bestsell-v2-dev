@@ -29,8 +29,7 @@
 
 .home-redesign .brand-logo-box i,
 .home-redesign .brand-tag,
-.home-redesign .pub-header-row-nav .pill,
-.home-redesign .pub-actions > .pill {
+.home-redesign .pub-header-row-nav .pill {
     display: none;
 }
 
@@ -445,8 +444,7 @@
 }
 
 .home-redesign .footer-grid > div:nth-child(4),
-.home-redesign .footer-bottom .mono,
-.home-redesign .footer-grid .pill {
+.home-redesign .footer-bottom .mono {
     display: none;
 }
 

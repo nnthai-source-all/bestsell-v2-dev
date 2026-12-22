@@ -39,12 +39,6 @@ window.BestSellI18n = {
             ws_group_public: 'Cổng SaaS & Demo',
             ws_back_public: 'Về trang chủ BestSell',
 
-            // Status Badges
-            status_live: 'Đã hoạt động (V1)',
-            status_proto: 'Nguyên mẫu (V2)',
-            status_interactive_proto: 'Nguyên mẫu tương tác',
-            status_plan: 'Chưa triển khai',
-
             // Credit Wallet Pills
             wallet_plan_label: 'Credits gói',
             wallet_topup_label: 'Credits mua thêm',
@@ -71,6 +65,7 @@ window.BestSellI18n = {
             home_look_b_tag4: 'Nội thất',
             home_look_b_tag5: 'Dịch vụ',
             home_look_c_orders: 'đơn hôm nay',
+            home_look_c_rev_val: '4,82 tr ₫',
             home_look_c_rev: 'doanh thu',
             home_look_c_prods: 'sản phẩm',
             hero_eyebrow: 'bestsell.vn · website bán hàng',
@@ -129,12 +124,6 @@ window.BestSellI18n = {
             ws_group_public: 'SaaS Portal & Demos',
             ws_back_public: 'Back to BestSell Home',
 
-            // Status Badges
-            status_live: 'Live (V1)',
-            status_proto: 'Prototype (V2)',
-            status_interactive_proto: 'Interactive prototype',
-            status_plan: 'Planned / Not Built',
-
             // Credit Wallet Pills
             wallet_plan_label: 'Plan credits',
             wallet_topup_label: 'Top-up credits',
@@ -161,6 +150,7 @@ window.BestSellI18n = {
             home_look_b_tag4: 'Furniture',
             home_look_b_tag5: 'Services',
             home_look_c_orders: 'orders today',
+            home_look_c_rev_val: '4.82 million ₫',
             home_look_c_rev: 'revenue',
             home_look_c_prods: 'products',
             hero_eyebrow: 'bestsell.vn · online storefronts',

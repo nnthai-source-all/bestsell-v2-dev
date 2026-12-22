@@ -175,7 +175,6 @@
                                     <button type="button" class="lang-btn" data-lang="en" data-shell-lang="en">EN</button>
                                 </div>
                                 <a href="auth.html" id="pubAuthActionBtn" class="btn btn-secondary btn-sm hide-mobile" data-i18n="nav_login">Đăng nhập</a>
-                                <span class="pill pill-proto hide-mobile" style="font-size:0.68rem;" data-i18n="status_interactive_proto">Nguyên mẫu tương tác</span>
                                 ${HAS_PUBLIC_LOOK ? '<a href="builder.html" class="pub-nav-link hide-mobile" data-i18n="nav_start_ai">Thử AI Builder</a>' : '<a href="builder.html" class="btn btn-primary btn-sm hide-mobile"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>'}
                                 <button type="button" class="mobile-menu-toggle" data-shell-act="toggle-pub-menu" aria-label="Menu" aria-controls="pubMobileDrawer" aria-expanded="false">
                                     <i class="fa-solid fa-bars"></i>
@@ -220,11 +219,7 @@
 
                 <div id="pubMobileDrawer" class="pub-mobile-drawer">
                     <div style="display:flex;flex-direction:column;gap:4px;">${mobileLinksHtml}</div>
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding:6px 4px;">
-                        <span style="font-size:0.74rem;color:var(--text-muted);font-weight:600;">Trạng thái AI Builder:</span>
-                        <span class="pill pill-proto" style="font-size:0.7rem;" data-i18n="status_interactive_proto">Nguyên mẫu tương tác</span>
-                    </div>
-                    <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+                    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
                         <a href="auth.html" id="pubAuthMobileBtn" class="btn btn-secondary btn-sm" style="flex:1;" data-i18n="nav_login">Đăng nhập</a>
                         ${HAS_PUBLIC_LOOK ? '<a href="builder.html" class="pub-nav-link" style="flex:1;text-align:center;" data-i18n="nav_start_ai">Thử AI Builder</a>' : '<a href="builder.html" class="btn btn-primary btn-sm" style="flex:1;"><i class="fa-solid fa-wand-magic-sparkles"></i> <span data-i18n="nav_start_ai">Thử AI Builder</span></a>'}
                     </div>
@@ -264,11 +259,6 @@
                             <div>
                                 <a href="index.html" class="brand-footer-lockup" aria-label="BestSell — Since 2026"><img src="assets/bestsell-logo.png" alt="BestSell Since 2026" class="brand-footer-logo"></a>
                                 <p class="muted-text" style="margin-top:8px;max-width:300px;" data-i18n="footer_tagline"></p>
-                                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;">
-                                    <span class="pill pill-live"><i class="fa-solid fa-circle-check"></i> <span data-i18n="status_live"></span></span>
-                                    <span class="pill pill-proto"><i class="fa-solid fa-flask"></i> <span data-i18n="status_proto"></span></span>
-                                    <span class="pill pill-plan"><i class="fa-solid fa-compass-drafting"></i> <span data-i18n="status_plan"></span></span>
-                                </div>
                             </div>
                             <div class="footer-col">
                                 <h4 data-i18n="footer_col_product"></h4>
