@@ -71,6 +71,9 @@ export async function commitIdempotency(db, context, resource, statements) {
     }
     return {created: true};
   } catch (error) {
+    if (/NOT NULL constraint failed:\s*site_domains\./i.test(String(error?.message || ''))) {
+      throw error;
+    }
     if (context) {
       const existing = await lookupIdempotency(db, context);
       if (existing) return existing;

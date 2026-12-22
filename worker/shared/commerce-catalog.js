@@ -1,21 +1,11 @@
 import { getEffectiveTenantPaymentSettings, toPublicPaymentSettings } from "./tenant-payment.js";
 import {
-  MANAGED_SUBDOMAIN_TOKEN,
+  buildHostMappingGuardStatement,
+  isHostMappingGuardError,
   requireStrictSameOrigin,
   verifyExpectedStoreId,
-  verifyTenantHostMappingAtWrite,
+  verifyNoConflictingStoreParams,
 } from "./host-routing.js";
-
-function collectQueryParamValues(searchParams, keys) {
-  const vals = [];
-  for (const k of keys) {
-    for (const v of searchParams.getAll(k)) {
-      const clean = String(v || "").trim().toLowerCase();
-      if (clean) vals.push(clean);
-    }
-  }
-  return vals;
-}
 
 /**
  * BestSell V2 Commerce Catalog & Multi-tenant Storefront Module
@@ -881,6 +871,7 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
   const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
 
   let storeId = "";
+  let preParsedQuoteBody = null;
   if (isTenantHost) {
     if (pathname === "/api/public/b2b-quotes" && method === "POST") {
       const originCheck = requireStrictSameOrigin(request, url);
@@ -890,12 +881,40 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
           headers: { "Content-Type": "application/json; charset=utf-8" }
         });
       }
-    }
-    const queryStoreVals = collectQueryParamValues(url.searchParams, ["storeId", "shop"]);
-    for (const qv of queryStoreVals) {
-      if (qv !== hostCtx.tenantId) {
-        return new Response(JSON.stringify({ ok: false, code: "STORE_MISMATCH", error: "Cửa hàng không khớp với tên miền hiện tại." }), {
-          status: 404,
+      try {
+        const parsed = await request.json();
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return new Response(JSON.stringify({ ok: false, code: "INVALID_JSON", error: "Dữ liệu JSON không hợp lệ." }), {
+            status: 400,
+            headers: { "Content-Type": "application/json; charset=utf-8" }
+          });
+        }
+        preParsedQuoteBody = parsed;
+      } catch {
+        return new Response(JSON.stringify({ ok: false, code: "INVALID_JSON", error: "Dữ liệu JSON không hợp lệ." }), {
+          status: 400,
+          headers: { "Content-Type": "application/json; charset=utf-8" }
+        });
+      }
+      const conflictCheck = verifyNoConflictingStoreParams(url, preParsedQuoteBody, hostCtx);
+      if (!conflictCheck.ok) {
+        return new Response(JSON.stringify({ ok: false, code: conflictCheck.code, error: conflictCheck.error }), {
+          status: conflictCheck.status,
+          headers: { "Content-Type": "application/json; charset=utf-8" }
+        });
+      }
+      const expCheck = verifyExpectedStoreId(request, preParsedQuoteBody, hostCtx);
+      if (!expCheck.ok) {
+        return new Response(JSON.stringify({ ok: false, code: expCheck.code, error: expCheck.error }), {
+          status: expCheck.status,
+          headers: { "Content-Type": "application/json; charset=utf-8" }
+        });
+      }
+    } else {
+      const conflictCheck = verifyNoConflictingStoreParams(url, null, hostCtx);
+      if (!conflictCheck.ok) {
+        return new Response(JSON.stringify({ ok: false, code: conflictCheck.code, error: conflictCheck.error }), {
+          status: conflictCheck.status,
           headers: { "Content-Type": "application/json; charset=utf-8" }
         });
       }
@@ -1566,27 +1585,11 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
   // 6. B2B Quotes Management & Public Request
   if (pathname === "/api/tenant/b2b-quotes" || pathname === "/api/public/b2b-quotes") {
     if (method === "POST") {
-      let body;
-      try { body = await request.json(); } catch { body = {}; }
-      let targetStore = (body.storeId || storeId).trim().toLowerCase();
-      if (isTenantHost) {
-        const bodyStoreId = typeof body?.storeId === "string" ? body.storeId.trim().toLowerCase() : "";
-        const bodyShop = typeof body?.shop === "string" ? body.shop.trim().toLowerCase() : "";
-        if ((bodyStoreId && bodyStoreId !== hostCtx.tenantId) || (bodyShop && bodyShop !== hostCtx.tenantId)) {
-          return new Response(JSON.stringify({ ok: false, code: "STORE_MISMATCH", error: "Cửa hàng không khớp với tên miền hiện tại." }), {
-            status: 404,
-            headers: { "Content-Type": "application/json; charset=utf-8" }
-          });
-        }
-        const expCheck = verifyExpectedStoreId(request, body, hostCtx);
-        if (!expCheck.ok) {
-          return new Response(JSON.stringify({ ok: false, code: expCheck.code, error: expCheck.error }), {
-            status: expCheck.status,
-            headers: { "Content-Type": "application/json; charset=utf-8" }
-          });
-        }
-        targetStore = hostCtx.tenantId;
+      let body = preParsedQuoteBody;
+      if (!body) {
+        try { body = await request.json(); } catch { body = {}; }
       }
+      const targetStore = isTenantHost ? hostCtx.tenantId : (body.storeId || storeId).trim().toLowerCase();
       const customerName = (body.customerName || body.name || "").trim();
       const customerPhone = (body.customerPhone || body.phone || "").trim();
       if (!customerName || !customerPhone) {
@@ -1595,22 +1598,16 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
           headers: { "Content-Type": "application/json; charset=utf-8" }
         });
       }
-      if (isTenantHost) {
-        const mapCheck = await verifyTenantHostMappingAtWrite(env.DB, hostCtx);
-        if (!mapCheck.ok) {
-          return new Response(JSON.stringify({ ok: false, code: mapCheck.code, error: mapCheck.error }), {
-            status: mapCheck.status,
-            headers: { "Content-Type": "application/json; charset=utf-8" }
-          });
-        }
-      }
       const quoteId = "QUOTE-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 6).toUpperCase();
       const now = new Date().toISOString();
-      const useSiteDomainsGuard = isTenantHost && hostCtx.source === "site_domains";
-      const guardClause = useSiteDomainsGuard
-        ? " AND EXISTS (SELECT 1 FROM site_domains WHERE domain = ? AND site_id = ? AND tenant_id = ? AND verification_token = ? AND dns_status = 'verified' AND ssl_status = 'active')"
-        : "";
-      const bindArgs = [
+      const insertStmt = env.DB.prepare(`
+        INSERT INTO b2b_quote_requests (
+          id, store_id, product_id, product_name, sku, customer_name, customer_phone,
+          customer_email, organization_name, quantity, need_vat, notes, status, created_at, updated_at
+        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?
+        WHERE ? = '' OR EXISTS (SELECT 1 FROM tenant_products WHERE id = ? AND store_id = ? AND status = 'active')
+        RETURNING id
+      `).bind(
         quoteId,
         targetStore,
         body.productId || "",
@@ -1624,31 +1621,33 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
         body.needVat ? 1 : 0,
         (body.notes || body.note || "").trim(),
         now,
-        now, body.productId || "", body.productId || "", targetStore,
-      ];
-      if (useSiteDomainsGuard) {
-        bindArgs.push(hostCtx.domain, hostCtx.siteId, hostCtx.tenantId, MANAGED_SUBDOMAIN_TOKEN);
-      }
-      const inserted = await env.DB.prepare(`
-        INSERT INTO b2b_quote_requests (
-          id, store_id, product_id, product_name, sku, customer_name, customer_phone,
-          customer_email, organization_name, quantity, need_vat, notes, status, created_at, updated_at
-        ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?
-        WHERE (? = '' OR EXISTS (SELECT 1 FROM tenant_products WHERE id = ? AND store_id = ? AND status = 'active'))${guardClause}
-        RETURNING id
-      `).bind(...bindArgs).first();
-      if (!inserted) {
-        if (useSiteDomainsGuard) {
-          const recheck = await verifyTenantHostMappingAtWrite(env.DB, hostCtx);
-          if (!recheck.ok) {
-            return new Response(JSON.stringify({ ok: false, code: recheck.code, error: recheck.error }), {
-              status: recheck.status,
+        now, body.productId || "", body.productId || "", targetStore
+      );
+      let inserted = null;
+      if (isTenantHost) {
+        const guardStmt = buildHostMappingGuardStatement(env.DB, hostCtx);
+        try {
+          if (typeof env.DB.batch === "function") {
+            const batchResults = await env.DB.batch([guardStmt, insertStmt]);
+            const insRes = batchResults?.[1];
+            inserted = (insRes?.results && insRes.results[0]) || (Number(insRes?.meta?.changes ?? insRes?.changes ?? 0) > 0 ? { id: quoteId } : null);
+          } else {
+            await guardStmt.run();
+            inserted = await insertStmt.first();
+          }
+        } catch (err) {
+          if (isHostMappingGuardError(err)) {
+            return new Response(JSON.stringify({ ok: false, code: "HOST_MAPPING_CHANGED", error: "Địa chỉ cửa hàng vừa thay đổi. Vui lòng tải lại trang." }), {
+              status: 409,
               headers: { "Content-Type": "application/json; charset=utf-8" }
             });
           }
+          throw err;
         }
-        return productError(400, "Sản phẩm không còn nhận báo giá.");
+      } else {
+        inserted = await insertStmt.first();
       }
+      if (!inserted) return productError(400, "Sản phẩm không còn nhận báo giá.");
 
       return new Response(JSON.stringify({
         ok: true,

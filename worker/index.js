@@ -1,10 +1,12 @@
 import { monthlyGrantStatements, paidTermStatus } from "./shared/billing-reconciliation.js";
 import {
+  buildHostMappingGuardStatement,
   classifyRequestHost,
   checkTenantHostRoutePolicy,
+  isHostMappingGuardError,
   requireStrictSameOrigin,
   verifyExpectedStoreId,
-  verifyTenantHostMappingAtWrite,
+  verifyNoConflictingStoreParams,
 } from "./shared/host-routing.js";
 import { PLAN_CATALOG } from "./shared/plan-catalog.js";
 import { billingOffer, reconcileBillingInvoice, settlePlanSubscription, subscriptionTerms } from "./shared/billing-reconciliation.js";
@@ -1671,9 +1673,20 @@ async function loadOrderCatalog(db, storeId) {
   return catalog;
 }
 
-async function handleCreateOrder(request, env, storeId, hostCtx = null) {
+async function handleCreateOrder(request, env, storeId, hostCtx = null, url = null) {
   if (!env?.DB) {
     return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu D1 (DB).");
+  }
+  const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
+  let preParsedBody = null;
+  if (isTenantHost) {
+    const parsed = await readJsonBody(request);
+    if (parsed.error) return parsed.error;
+    preParsedBody = parsed.body;
+    const conflictCheck = verifyNoConflictingStoreParams(url, preParsedBody, hostCtx);
+    if (!conflictCheck.ok) return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
+    const expCheck = verifyExpectedStoreId(request, preParsedBody, hostCtx);
+    if (!expCheck.ok) return errorResponse(expCheck.status, expCheck.code, expCheck.error);
   }
   let meta = STORE_META[storeId];
   if (!meta && storeId) {
@@ -1698,19 +1711,11 @@ async function handleCreateOrder(request, env, storeId, hostCtx = null) {
     return rateLimitResponse(ipRl, "Bạn gửi quá nhiều yêu cầu đặt hàng. Vui lòng thử lại sau ít phút.");
   }
 
-  const { body, error } = await readJsonBody(request);
-  if (error) return error;
-
-  if (hostCtx && hostCtx.kind === "tenant_host") {
-    const bodyStoreId = typeof body?.storeId === "string" ? body.storeId.trim().toLowerCase() : "";
-    const bodyShop = typeof body?.shop === "string" ? body.shop.trim().toLowerCase() : "";
-    if ((bodyStoreId && bodyStoreId !== hostCtx.tenantId) || (bodyShop && bodyShop !== hostCtx.tenantId)) {
-      return errorResponse(404, "STORE_MISMATCH", "Cửa hàng không khớp với tên miền hiện tại.");
-    }
-    const expCheck = verifyExpectedStoreId(request, body, hostCtx);
-    if (!expCheck.ok) {
-      return errorResponse(expCheck.status, expCheck.code, expCheck.error);
-    }
+  let body = preParsedBody;
+  if (!body) {
+    const parsed = await readJsonBody(request);
+    if (parsed.error) return parsed.error;
+    body = parsed.body;
   }
 
   if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
@@ -1861,13 +1866,6 @@ async function handleCreateOrder(request, env, storeId, hostCtx = null) {
   const codePrefix = `${meta.prefix}-${formatDateYmd(now)}-`;
   const itemsJson = JSON.stringify(normalizedItems);
 
-  if (hostCtx && hostCtx.kind === "tenant_host") {
-    const mapCheck = await verifyTenantHostMappingAtWrite(env.DB, hostCtx);
-    if (!mapCheck.ok) {
-      return errorResponse(mapCheck.status, mapCheck.code, mapCheck.error);
-    }
-  }
-
   let orderCode = null;
   for (let attempt = 0; attempt < 6; attempt++) {
     // Cryptographically random 8-hex suffix (32-bit entropy per store/day)
@@ -1875,6 +1873,7 @@ async function handleCreateOrder(request, env, storeId, hostCtx = null) {
     const candidate = `${codePrefix}${generateTokenHex(4).toUpperCase()}`;
 
     try {
+      const guardStatement = isTenantHost ? buildHostMappingGuardStatement(env.DB, hostCtx) : null;
       const orderStatement = env.DB
         .prepare(
           "INSERT INTO staging_orders (order_code, store_id, store_name, status, payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd, total_qty, fulfillment_method, pickup_point_id, pickup_point_label, delivery_address, items_json, customer_name, customer_phone, customer_note, created_at, is_test_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)"
@@ -1916,17 +1915,30 @@ async function handleCreateOrder(request, env, storeId, hostCtx = null) {
             )
         : null;
       if (idempotency.context) {
-        const writeBatch = snapshotStatement ? [orderStatement, snapshotStatement] : [orderStatement];
+        const writeBatch = [
+          ...(guardStatement ? [guardStatement] : []),
+          orderStatement,
+          ...(snapshotStatement ? [snapshotStatement] : []),
+        ];
         const saved = await commitIdempotency(env.DB, idempotency.context, {type: "order", id: candidate}, writeBatch);
         if (!saved.created) return replayPublicWrite(env.DB, saved);
-      } else if (snapshotStatement) {
-        await env.DB.batch([orderStatement, snapshotStatement]);
+      } else if (typeof env.DB.batch === "function") {
+        const writeBatch = [
+          ...(guardStatement ? [guardStatement] : []),
+          orderStatement,
+          ...(snapshotStatement ? [snapshotStatement] : []),
+        ];
+        await env.DB.batch(writeBatch);
       } else {
+        if (guardStatement) await guardStatement.run();
         await orderStatement.run();
       }
       orderCode = candidate;
       break;
     } catch (err) {
+      if (isHostMappingGuardError(err)) {
+        return errorResponse(409, "HOST_MAPPING_CHANGED", "Địa chỉ cửa hàng vừa thay đổi. Vui lòng tải lại trang.");
+      }
       const msg = String(err?.message || "");
       if (msg.toLowerCase().includes("unique")) {
         continue;
@@ -5252,7 +5264,7 @@ async function handleApi(request, env, url, hostCtx = null) {
             return errorResponse(originCheck.status, originCheck.code, originCheck.error);
           }
         }
-        return handleCreateOrder(request, env, storeId, hostCtx);
+        return handleCreateOrder(request, env, storeId, hostCtx, url);
       }
     }
     return errorResponse(404, "NOT_FOUND", "Không tìm thấy endpoint công khai.");
@@ -7200,6 +7212,17 @@ async function handleRealEstateApi(request, env, url, hostCtx = null) {
       return errorResponse(415, "UNSUPPORTED_MEDIA_TYPE", "Cần gửi dữ liệu JSON.");
     }
 
+    let preParsedReBody = null;
+    if (isTenantHost) {
+      const parsed = await readJsonBody(request);
+      if (parsed.error) return parsed.error;
+      preParsedReBody = parsed.body;
+      const conflictCheck = verifyNoConflictingStoreParams(url, preParsedReBody, hostCtx);
+      if (!conflictCheck.ok) return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
+      const expCheck = verifyExpectedStoreId(request, preParsedReBody, hostCtx);
+      if (!expCheck.ok) return errorResponse(expCheck.status, expCheck.code, expCheck.error);
+    }
+
     const projectKey = published.slug || slug;
     const ip = requestClientIp(request, env);
     const ua = requestUserAgent(request);
@@ -7226,11 +7249,11 @@ async function handleRealEstateApi(request, env, url, hostCtx = null) {
       );
     }
 
-    const { body, error } = await readJsonBody(request);
-    if (error) return error;
-    if (isTenantHost) {
-      const expCheck = verifyExpectedStoreId(request, body, hostCtx);
-      if (!expCheck.ok) return errorResponse(expCheck.status, expCheck.code, expCheck.error);
+    let body = preParsedReBody;
+    if (!body) {
+      const parsed = await readJsonBody(request);
+      if (parsed.error) return parsed.error;
+      body = parsed.body;
     }
     const name = trimMax(body.name, 120);
     const phone = trimMax(body.phone, 30);
@@ -7295,16 +7318,16 @@ async function handleRealEstateApi(request, env, url, hostCtx = null) {
     }
 
 
-    if (isTenantHost) {
-      const mapCheck = await verifyTenantHostMappingAtWrite(env.DB, hostCtx);
-      if (!mapCheck.ok) return errorResponse(mapCheck.status, mapCheck.code, mapCheck.error);
-    }
     const now = new Date().toISOString();
     const leadId = crypto.randomUUID();
     const bookingId = isBooking ? crypto.randomUUID() : null;
-    const statements = [env.DB.prepare(
-      "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    ).bind(leadId, store, published.slug, name, phone, email, interest, source, note, now)];
+    const guardStatement = isTenantHost ? buildHostMappingGuardStatement(env.DB, hostCtx) : null;
+    const statements = [
+      ...(guardStatement ? [guardStatement] : []),
+      env.DB.prepare(
+        "INSERT INTO re_leads (id, store_id, slug, name, phone, email, interest, source, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      ).bind(leadId, store, published.slug, name, phone, email, interest, source, note, now),
+    ];
     if (isBooking) {
       statements.push(env.DB.prepare(
         "INSERT INTO bookings (id, deal_id, tenant_id, project_id, scheduled_at, location, status, note, created_at, updated_at) " +
@@ -7314,10 +7337,18 @@ async function handleRealEstateApi(request, env, url, hostCtx = null) {
     const assignment = await preparePublicDealAssignment(env.DB, store, leadId, now, matchedRef);
     statements.push(...assignment.statements);
     const responseMeta = {assignedUserId: assignment.assignedTo, referralAgent: matchedRef};
-    const committed = await commitIdempotency(env.DB, idem.context, {
-      type: isBooking ? "booking" : "lead", id: bookingId || leadId, dealId: leadId,
-      meta: {assignedUserId: assignment.assignedTo, referralAgentId: matchedRef?.id ?? null}
-    }, statements);
+    let committed;
+    try {
+      committed = await commitIdempotency(env.DB, idem.context, {
+        type: isBooking ? "booking" : "lead", id: bookingId || leadId, dealId: leadId,
+        meta: {assignedUserId: assignment.assignedTo, referralAgentId: matchedRef?.id ?? null}
+      }, statements);
+    } catch (err) {
+      if (isHostMappingGuardError(err)) {
+        return errorResponse(409, "HOST_MAPPING_CHANGED", "Địa chỉ dự án vừa thay đổi hoặc ngừng xuất bản. Vui lòng tải lại trang.");
+      }
+      throw err;
+    }
     if (!committed.created) return replayPublicWrite(env.DB, committed);
     return jsonResponse(201, isBooking ? {
       ok: true, dealId: leadId, bookingId, scheduledAt: scheduled, location, status: "BOOKED", ...responseMeta
@@ -7923,15 +7954,23 @@ function decorateDeal(row, slaMinutes = 15) {
   };
 }
 
-async function loadPublicQuoteView(db, token) {
+async function loadPublicQuoteView(db, token, scope = null) {
   if (!PUBLIC_QUOTE_TOKEN_RE.test(token)) return null;
-  const row = await db.prepare(
-    "SELECT q.version, q.unit_code, q.price_vnd, q.discount_note, q.payment_plan, q.loan_summary, q.status, q.created_at, " +
-    "d.customer_name, p.slug, p.published_at, p.published_json, p.draft_json " +
-    "FROM quotes q JOIN deals d ON d.id = q.deal_id AND d.tenant_id = q.tenant_id " +
-    "JOIN re_projects p ON p.project_id = d.project_id AND p.store_id = d.tenant_id " +
-    "WHERE q.public_token = ? LIMIT 1"
-  ).bind(token).first();
+  const row = scope
+    ? await db.prepare(
+        "SELECT q.version, q.unit_code, q.price_vnd, q.discount_note, q.payment_plan, q.loan_summary, q.status, q.created_at, " +
+        "d.customer_name, p.slug, p.published_at, p.published_json, p.draft_json " +
+        "FROM quotes q JOIN deals d ON d.id = q.deal_id AND d.tenant_id = q.tenant_id " +
+        "JOIN re_projects p ON p.project_id = d.project_id AND p.store_id = d.tenant_id " +
+        "WHERE q.public_token = ? AND d.tenant_id = ? AND p.project_id = ? LIMIT 1"
+      ).bind(token, scope.tenantId, scope.projectId).first()
+    : await db.prepare(
+        "SELECT q.version, q.unit_code, q.price_vnd, q.discount_note, q.payment_plan, q.loan_summary, q.status, q.created_at, " +
+        "d.customer_name, p.slug, p.published_at, p.published_json, p.draft_json " +
+        "FROM quotes q JOIN deals d ON d.id = q.deal_id AND d.tenant_id = q.tenant_id " +
+        "JOIN re_projects p ON p.project_id = d.project_id AND p.store_id = d.tenant_id " +
+        "WHERE q.public_token = ? LIMIT 1"
+      ).bind(token).first();
   if (!row) return null;
   let proj = {};
   try {
@@ -7975,13 +8014,15 @@ async function handlePublicQuoteApi(request, env, url, hostCtx = null) {
   if (request.method !== "GET") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
   const m = /^\/api\/public\/quotes\/([^/]+)$/.exec(url.pathname);
   if (!m) return errorResponse(404, "QUOTE_NOT_FOUND", "Không tìm thấy báo giá.");
-  const view = await loadPublicQuoteView(env.DB, m[1]);
-  if (!view) return errorResponse(404, "QUOTE_NOT_FOUND", "Liên kết báo giá không tồn tại hoặc không hợp lệ.");
+  let scope = null;
   if (hostCtx && hostCtx.kind === "tenant_host") {
-    if (hostCtx.targetKind !== "re_project" || view.project?.storeId !== hostCtx.tenantId || view.project?.projectId !== hostCtx.projectId) {
+    if (hostCtx.targetKind !== "re_project") {
       return errorResponse(404, "QUOTE_NOT_FOUND", "Liên kết báo giá không thuộc tên miền này.");
     }
+    scope = { tenantId: hostCtx.tenantId, projectId: hostCtx.projectId };
   }
+  const view = await loadPublicQuoteView(env.DB, m[1], scope);
+  if (!view) return errorResponse(404, "QUOTE_NOT_FOUND", "Liên kết báo giá không tồn tại hoặc không hợp lệ.");
   return jsonResponse(200, { ok: true, ...view });
 }
 
@@ -7992,12 +8033,13 @@ async function handlePublicQuotePage(request, env, url, hostCtx = null) {
   }
   const m = /^\/quote\/([^/]+)\/?$/.exec(url.pathname);
   const headers = applyCspHeader({ ...baseSecurityHeaders(), "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }, env, "public");
-  let view = m ? await loadPublicQuoteView(env.DB, m[1]) : null;
-  if (view && hostCtx && hostCtx.kind === "tenant_host") {
-    if (hostCtx.targetKind !== "re_project" || view.project?.storeId !== hostCtx.tenantId || view.project?.projectId !== hostCtx.projectId) {
-      view = null;
-    }
+  let scope = null;
+  let blockedByHost = false;
+  if (hostCtx && hostCtx.kind === "tenant_host") {
+    if (hostCtx.targetKind !== "re_project") blockedByHost = true;
+    else scope = { tenantId: hostCtx.tenantId, projectId: hostCtx.projectId };
   }
+  const view = !blockedByHost && m ? await loadPublicQuoteView(env.DB, m[1], scope) : null;
   if (!view) {
     const notFoundHtml = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Không tìm thấy báo giá | Bestsell</title><style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;padding:24px}.box{max-width:520px;margin:40px auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px}</style></head><body><main class="box"><h1>Không tìm thấy báo giá</h1><p>Liên kết báo giá không hợp lệ hoặc đã bị gỡ.</p></main></body></html>`;
     return new Response(request.method === "HEAD" ? null : notFoundHtml, { status: 404, headers });
@@ -9929,8 +9971,21 @@ export default {
         if (!policy.allowed) {
           return errorResponse(policy.status, policy.code, policy.error);
         }
-        if (hostCtx.targetKind === "shop" && (url.pathname === "/" || url.pathname === "")) {
-          return Response.redirect(new URL("/saas-ui/shop.html", url.origin), 302);
+        if (policy.directStatic) {
+          if (url.pathname.startsWith("/assets/") && env.ASSETS) {
+            const mapped = new URL("/saas-ui" + url.pathname + url.search, url.origin);
+            return await handleStatic(new Request(mapped, request), env, mapped);
+          }
+          return await handleStatic(request, env, url);
+        }
+        if (hostCtx.targetKind === "shop" && (url.pathname === "/" || url.pathname === "" || url.pathname === "/saas-ui/shop.html")) {
+          const conflictCheck = verifyNoConflictingStoreParams(url, null, hostCtx);
+          if (!conflictCheck.ok) {
+            return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
+          }
+          if (url.pathname === "/" || url.pathname === "") {
+            return Response.redirect(new URL("/saas-ui/shop.html", url.origin), 302);
+          }
         }
       }
       if (url.pathname === "/robots.txt") {
