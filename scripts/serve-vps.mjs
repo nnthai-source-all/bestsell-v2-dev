@@ -253,7 +253,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     const rawHost = String(req.headers.host || '').trim().toLowerCase();
-    const safeHost = SAFE_HOST_RE.test(rawHost) ? rawHost : `${HOST}:${PORT}`;
+    if (!rawHost || !SAFE_HOST_RE.test(rawHost)) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, code: 'INVALID_HOST', error: 'Invalid or missing Host header.' }));
+      return;
+    }
+    const safeHost = rawHost;
     const rawProto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim().toLowerCase();
     const proto = rawProto === 'https' ? 'https' : 'http';
     const url = `${proto}://${safeHost}${req.url || '/'}`;

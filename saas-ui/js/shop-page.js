@@ -44,9 +44,41 @@
         quickViewQty: 1
     };
 
+    let lockedStoreId = isShopSubdomainHost ? '' : storeId;
+    let hostMismatchLocked = false;
+
+    function lockStaleHostContext() {
+        hostMismatchLocked = true;
+        if (typeof window.closeCheckoutModal === 'function') window.closeCheckoutModal();
+        if (typeof window.closeQuoteModal === 'function') window.closeQuoteModal();
+        const checkoutModal = document.getElementById('checkoutModal');
+        if (checkoutModal) checkoutModal.classList.remove('open');
+        const quoteModal = document.getElementById('quoteModal');
+        if (quoteModal) quoteModal.classList.remove('open');
+        const cartDrawer = document.getElementById('cartDrawer');
+        if (cartDrawer) cartDrawer.classList.remove('open');
+        const btnSubmitOrder = document.getElementById('btnConfirmOrder');
+        if (btnSubmitOrder) btnSubmitOrder.disabled = true;
+        const btnSubmitQuote = document.getElementById('btnSubmitQuote');
+        if (btnSubmitQuote) btnSubmitQuote.disabled = true;
+        let banner = document.getElementById('staleHostBanner');
+        if (!banner) {
+            banner = document.createElement('div');
+            banner.id = 'staleHostBanner';
+            banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#991b1b;color:#fff;padding:12px 16px;text-align:center;font-weight:600;';
+            banner.textContent = 'Cửa hàng tại địa chỉ này vừa thay đổi. Vui lòng tải lại trang trước khi đặt hàng hoặc gửi báo giá.';
+            document.body.prepend(banner);
+        }
+    }
+
     function bindCanonicalStoreId(canonicalId) {
         const clean = String(canonicalId || '').trim().toLowerCase();
         if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(clean)) return false;
+        if (lockedStoreId && lockedStoreId !== clean) {
+            lockStaleHostContext();
+            return false;
+        }
+        if (!lockedStoreId) lockedStoreId = clean;
         const changed = state.storeId !== clean;
         storeId = clean;
         state.storeId = clean;
@@ -114,7 +146,10 @@
                 const data = await res.json();
                 if (request !== catalogRequest) return;
                 if (data.storeId) {
-                    if (!bindCanonicalStoreId(data.storeId)) { showMissingShop(); return; }
+                    if (!bindCanonicalStoreId(data.storeId)) {
+                        if (!hostMismatchLocked) showMissingShop();
+                        return;
+                    }
                 } else if (!state.storeId) {
                     showMissingShop();
                     return;
@@ -1207,6 +1242,10 @@
         }
 
 
+        if (hostMismatchLocked) {
+            alert('Cửa hàng tại địa chỉ này vừa thay đổi. Vui lòng tải lại trang.');
+            return;
+        }
         // Prepare order for Server API (POST /api/public/stores/:storeId/orders)
         const postPayload = {
             items: currentCheckoutItems.map(i => ({
@@ -1354,6 +1393,10 @@
         const statusMsg = document.getElementById('quoteStatusMsg');
         const btnSubmit = document.getElementById('btnSubmitQuote');
 
+        if (hostMismatchLocked) {
+            alert('Cửa hàng tại địa chỉ này vừa thay đổi. Vui lòng tải lại trang.');
+            return;
+        }
         if (!custName || !custPhone) {
             alert('Vui lòng điền họ tên và số điện thoại liên hệ.');
             return;
