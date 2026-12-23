@@ -1,45 +1,87 @@
 // Shared SQLite adapter for scripts/serve-vps.mjs and transactional tests.
 // Preserves exact main:scripts/serve-vps.mjs return shapes for prepare/bind/first/all/run/batch,
-// and adds synchronous transactionSync(fn) with fail-closed lock/rollback semantics.
+// adds synchronous transactionSync(fn), and poisons the connection if a ROLLBACK fails
+// while a transaction remains open.
 
-export function createSqliteD1Adapter(db) {
+export function createSqliteD1Adapter(db, options = {}) {
+  if (!db || typeof db.isTransaction !== 'boolean') {
+    throw new TypeError('SQLite runtime must expose boolean db.isTransaction.');
+  }
+  const onFatal = typeof options?.onFatal === 'function' ? options.onFatal : null;
   let inSyncTx = false;
+  let poisoned = false;
+
+  const assertUsable = () => {
+    if (poisoned) {
+      const err = new Error('DB_CONNECTION_UNUSABLE');
+      err.code = 'DB_CONNECTION_UNUSABLE';
+      throw err;
+    }
+  };
+
+  const markPoisoned = (rbErr) => {
+    if (poisoned) return;
+    poisoned = true;
+    if (onFatal) {
+      try {
+        onFatal(rbErr);
+      } catch {}
+    }
+  };
 
   return {
     prepare(sql) {
+      assertUsable();
       const wrap = (args = []) => {
+        assertUsable();
         const stmt = db.prepare(sql);
         return {
-          bind(...nextArgs) { return wrap(nextArgs); },
-          _execInBatch: () => stmt.run(...args),
-          first: async () => stmt.get(...args) ?? null,
-          all: async () => ({ results: stmt.all(...args) }),
-          run: async () => stmt.run(...args),
+          bind(...nextArgs) {
+            assertUsable();
+            return wrap(nextArgs);
+          },
+          _execInBatch: () => {
+            assertUsable();
+            return stmt.run(...args);
+          },
+          first: async () => {
+            assertUsable();
+            return stmt.get(...args) ?? null;
+          },
+          all: async () => {
+            assertUsable();
+            return { results: stmt.all(...args) };
+          },
+          run: async () => {
+            assertUsable();
+            return stmt.run(...args);
+          },
         };
       };
       return wrap([]);
     },
     batch(stmts) {
+      assertUsable();
       if (inSyncTx) {
         throw new Error('Cannot nest batch() inside transactionSync().');
       }
       return (async () => {
+        assertUsable();
         db.exec('BEGIN IMMEDIATE;');
         try {
           const results = [];
           for (const s of stmts) {
+            assertUsable();
             results.push(s._execInBatch ? s._execInBatch() : await s.run());
           }
           db.exec('COMMIT;');
           return results;
         } catch (err) {
-          if (db.isTransaction) {
-            try {
-              db.exec('ROLLBACK;');
-            } catch (rbErr) {
-              if (db.isTransaction) {
-                throw new Error(`Batch rollback failed; connection still in transaction: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
-              }
+          try {
+            db.exec('ROLLBACK;');
+          } catch (rbErr) {
+            if (db.isTransaction) {
+              markPoisoned(rbErr);
             }
           }
           throw err;
@@ -47,6 +89,7 @@ export function createSqliteD1Adapter(db) {
       })();
     },
     transactionSync(fn) {
+      assertUsable();
       if (typeof fn !== 'function') {
         throw new TypeError('transactionSync requires a synchronous callback function.');
       }
@@ -59,6 +102,7 @@ export function createSqliteD1Adapter(db) {
       inSyncTx = true;
       let active = true;
       const assertActive = () => {
+        assertUsable();
         if (!active) {
           throw new Error('Transaction handle is no longer active.');
         }
@@ -111,13 +155,11 @@ export function createSqliteD1Adapter(db) {
         db.exec('COMMIT');
         return result;
       } catch (error) {
-        if (db.isTransaction) {
-          try {
-            db.exec('ROLLBACK');
-          } catch (rbErr) {
-            if (db.isTransaction) {
-              throw new Error(`Transaction rollback failed; connection still in transaction: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
-            }
+        try {
+          db.exec('ROLLBACK');
+        } catch (rbErr) {
+          if (db.isTransaction) {
+            markPoisoned(rbErr);
           }
         }
         throw error;

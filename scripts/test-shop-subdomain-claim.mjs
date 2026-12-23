@@ -1110,6 +1110,146 @@ assert.equal(releaseSwitches.SUBDOMAIN_CLAIMS_OPEN, false, 'SUBDOMAIN_CLAIMS_OPE
   assert.equal(pLegOver.json.host, 'shophongto.bestsell.vn');
 }
 
+// =========================================================================
+// 15. Round 3/3 additions: P1.2 (all 3 auth read points + legacy non-regression), P1.3 (GET bad date & exact boundary), P2 (UTF-8 byte limit + JSON escape/nested/Unicode)
+// =========================================================================
+{
+  const { raw, d1 } = createFreshDb();
+  const env = { DB: d1, ASSETS: mockAssets, CSP_MODE: 'enforce' };
+  releaseSwitches.SUBDOMAIN_CLAIMS_OPEN = true;
+
+  const sR3 = seedUserSession(raw, { storeId: 'r3-shop', email: 'r3@example.com' });
+  const secretDetail = 'SECRET_SQLITE_INTERNAL_DIAG_7744';
+
+  // 15a. P1.2: GET and POST x DB error at users, store_memberships, and sqlite_master (Auth V2) -> 503 without leak
+  for (const [label, pattern] of [
+    ['users', /FROM\s+users\b/i],
+    ['store_memberships', /FROM\s+store_memberships\b/i],
+    ['auth_v2_detect', /sqlite_master/i],
+  ]) {
+    const failDb = {
+      prepare(sql) {
+        if (pattern.test(sql)) {
+          return {
+            bind() {
+              return {
+                first: async () => { throw new Error(`${secretDetail}_${label}`); },
+                all: async () => { throw new Error(`${secretDetail}_${label}`); },
+              };
+            },
+            first: async () => { throw new Error(`${secretDetail}_${label}`); },
+            all: async () => { throw new Error(`${secretDetail}_${label}`); },
+          };
+        }
+        return d1.prepare(sql);
+      },
+      batch: (s) => d1.batch(s),
+      transactionSync: (fn) => d1.transactionSync(fn),
+    };
+    const origErr = console.error;
+    const logs = [];
+    console.error = (...args) => { logs.push(args); };
+    try {
+      const rG = await callShopSubdomain({ ...env, DB: failDb }, 'GET', { cookie: sR3.cookie });
+      assert.equal(rG.status, 503, `GET with ${label} error must return 503`);
+      assert.equal(JSON.stringify(rG.json).includes(secretDetail), false);
+
+      const rP = await callShopSubdomain({ ...env, DB: failDb }, 'POST', {
+        cookie: sR3.cookie,
+        body: { label: 'r3-shop', storeId: 'r3-shop' },
+      });
+      assert.equal(rP.status, 503, `POST with ${label} error must return 503`);
+      assert.equal(JSON.stringify(rP.json).includes(secretDetail), false);
+
+      assert.ok(logs.length >= 2);
+      for (const entry of logs) {
+        assert.equal(JSON.stringify(entry).includes(secretDetail), false);
+        assert.equal(entry[1]?.stage, 'auth');
+      }
+    } finally {
+      console.error = origErr;
+    }
+  }
+
+  // 15b. P1.2 non-regression: existing route using getAuthenticatedSession still returns 401 on users read error (unchanged from main)
+  const usersFailDb = {
+    prepare(sql) {
+      if (/FROM\s+users\b/i.test(sql)) {
+        return { bind() { return { first: async () => { throw new Error('LEGACY_USERS_ERR'); } }; } };
+      }
+      return d1.prepare(sql);
+    },
+    batch: (s) => d1.batch(s),
+  };
+  const legacyRes = await worker.fetch(new Request('https://bestsell.vn/api/tenant/settings', {
+    headers: { Host: 'bestsell.vn', Cookie: sR3.cookie },
+  }), { ...env, DB: usersFailDb });
+  assert.equal(legacyRes.status, 401, 'Legacy route using getAuthenticatedSession must remain unchanged (401 on users DB error)');
+
+  // 15c. P1.3: GET with unparseable expires_at -> 401; GET and POST at exact boundary (expires_at === now) -> 401
+  const sBadGet = seedUserSession(raw, { storeId: 'bad-get', email: 'bg@example.com', expiresAt: 'not-a-valid-date' });
+  const rBadGet = await callShopSubdomain(env, 'GET', { cookie: sBadGet.cookie });
+  assert.equal(rBadGet.status, 401, 'GET with unparseable expires_at must return 401');
+
+  const fixedNowMs = Date.parse('2026-12-23T13:00:00.000Z');
+  const sBound = seedUserSession(raw, { storeId: 'bound-shop', email: 'bnd@example.com', expiresAt: '2026-12-23T13:00:00.000Z' });
+  const origNow = Date.now;
+  Date.now = () => fixedNowMs;
+  try {
+    const rBoundGet = await callShopSubdomain(env, 'GET', { cookie: sBound.cookie });
+    assert.equal(rBoundGet.status, 401, 'GET at exact expires_at === now boundary must return 401');
+    const rBoundPost = await callShopSubdomain(env, 'POST', {
+      cookie: sBound.cookie,
+      body: { label: 'bound-shop', storeId: 'bound-shop' },
+    });
+    assert.equal(rBoundPost.status, 401, 'POST at exact expires_at === now boundary must return 401');
+  } finally {
+    Date.now = origNow;
+  }
+
+  // 15d. P2: UTF-8 byte limit (4096 vs 4097 bytes, and 1500 x U+3000 = 4500+ UTF-8 bytes)
+  const baseObjStr = '{"label":"r3-shop","storeId":"r3-shop"}';
+  const pad4096 = ' '.repeat(4096 - Buffer.byteLength(baseObjStr, 'utf8'));
+  const r4096 = await callShopSubdomain(env, 'POST', { cookie: sR3.cookie, body: baseObjStr + pad4096 });
+  assert.notEqual(r4096.json?.code, 'PAYLOAD_TOO_LARGE', '4096-byte body must NOT fail PAYLOAD_TOO_LARGE');
+
+  const pad4097 = ' '.repeat(4097 - Buffer.byteLength(baseObjStr, 'utf8'));
+  const r4097 = await callShopSubdomain(env, 'POST', { cookie: sR3.cookie, body: baseObjStr + pad4097 });
+  assert.equal(r4097.status, 400);
+  assert.equal(r4097.json.code, 'PAYLOAD_TOO_LARGE');
+
+  const u3000Body = JSON.stringify({ label: 'r3-shop' + '\u3000'.repeat(1500), storeId: 'r3-shop' });
+  assert.ok(u3000Body.length < 4096 && Buffer.byteLength(u3000Body, 'utf8') > 4096);
+  const rU3000 = await callShopSubdomain(env, 'POST', { cookie: sR3.cookie, body: u3000Body });
+  assert.equal(rU3000.status, 400);
+  assert.equal(rU3000.json.code, 'PAYLOAD_TOO_LARGE');
+
+  // 15e. P2: JSON escaped duplicate key, nested values, confusable Unicode key
+  const sJson = seedUserSession(raw, { storeId: 'json-edge', email: 'je@example.com' });
+  const rEscDup = await callShopSubdomain(env, 'POST', {
+    cookie: sJson.cookie,
+    body: '{"label":"json-edge","storeId":"json-edge","\\u0073toreId":"json-edge"}',
+  });
+  assert.equal(rEscDup.status, 403);
+  assert.equal(rEscDup.json.code, 'TENANT_OVERRIDE_FORBIDDEN');
+
+  for (const nestedBody of [
+    '{"label":{"a":1},"storeId":"json-edge"}',
+    '{"label":["json-edge"],"storeId":"json-edge"}',
+  ]) {
+    const rNested = await callShopSubdomain(env, 'POST', { cookie: sJson.cookie, body: nestedBody });
+    assert.equal(rNested.status, 400);
+    assert.equal(rNested.json.code, 'INVALID_SUBDOMAIN');
+  }
+
+  const rUni = await callShopSubdomain(env, 'POST', {
+    cookie: sJson.cookie,
+    body: '{"label":"json-edge","storeId":"json-edge","store\\u0130d":"json-edge"}',
+  });
+  assert.equal(rUni.status, 400);
+  assert.equal(rUni.json.code, 'INVALID_PAYLOAD');
+}
+
 // Restore default switch state
 releaseSwitches.SUBDOMAIN_CLAIMS_OPEN = false;
 

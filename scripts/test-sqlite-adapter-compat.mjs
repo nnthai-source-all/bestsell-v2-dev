@@ -73,8 +73,9 @@ function createMainBaselineAdapter(db) {
       adapter.prepare('SELECT id, code, qty FROM items ORDER BY id'),
     ]);
 
-    // Batch failing mid-way must roll back
+    // Batch failing mid-way must roll back with identical error code AND message
     let batchErr = null;
+    let batchErrMsg = null;
     try {
       await adapter.batch([
         adapter.prepare('INSERT INTO items (code, qty) VALUES (?, ?)').bind('C1', 1),
@@ -82,8 +83,10 @@ function createMainBaselineAdapter(db) {
       ]);
     } catch (e) {
       batchErr = e.code || e.name;
+      batchErrMsg = e.message;
     }
     out.batchErr = batchErr;
+    out.batchErrMsg = batchErrMsg;
     out.afterFailAll = await adapter.prepare('SELECT id, code, qty FROM items ORDER BY id').all();
 
     // Syntax error timing: must throw synchronously at prepare()
@@ -114,14 +117,19 @@ function createMainBaselineAdapter(db) {
 }
 
 // =========================================================================
-// 2. P1.1: BEGIN failure, callback failure, COMMIT failure, ROLLBACK failure
+// 2. P1.1: Runtime check, BEGIN/COMMIT failures, ROLLBACK failure -> poisoned + onFatal
 // =========================================================================
 {
+  // 2.0 Runtime without boolean db.isTransaction throws at startup
+  assert.throws(() => createSqliteD1Adapter({}), /isTransaction/i);
+  assert.throws(() => createSqliteD1Adapter({ isTransaction: 'yes' }), /isTransaction/i);
+
   const raw = new DatabaseSync(':memory:');
   raw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT);');
-  const adapter = createSqliteD1Adapter(raw);
+  let normalFatalCalls = 0;
+  const adapter = createSqliteD1Adapter(raw, { onFatal: () => { normalFatalCalls++; } });
 
-  // 2a. BEGIN throws SQLITE_BUSY -> subsequent transactionSync AND batch MUST succeed
+  // 2a. BEGIN throws SQLITE_BUSY -> onFatal NOT called, subsequent transactionSync AND batch MUST succeed
   const origExec = raw.exec.bind(raw);
   let failOnce = true;
   raw.exec = (sql) => {
@@ -135,6 +143,7 @@ function createMainBaselineAdapter(db) {
   };
   assert.throws(() => adapter.transactionSync(() => 'never'), /SQLITE_BUSY/);
   assert.equal(raw.isTransaction, false);
+  assert.equal(normalFatalCalls, 0);
 
   const txOk = adapter.transactionSync((tx) => {
     const r = tx.prepare('INSERT INTO t (v) VALUES (?)').bind('after-busy').run();
@@ -145,7 +154,7 @@ function createMainBaselineAdapter(db) {
   const batchOk = await adapter.batch([adapter.prepare('INSERT INTO t (v) VALUES (?)').bind('after-busy-batch')]);
   assert.equal(batchOk[0].changes, 1);
 
-  // 2b. COMMIT throws -> rolled back & subsequent calls succeed
+  // 2b. COMMIT throws -> rolled back cleanly, onFatal NOT called, subsequent calls succeed
   let failCommitOnce = true;
   raw.exec = (sql) => {
     if (failCommitOnce && /^COMMIT/i.test(sql.trim())) {
@@ -160,23 +169,86 @@ function createMainBaselineAdapter(db) {
     });
   }, /COMMIT_IO_ERR/);
   assert.equal(raw.isTransaction, false);
+  assert.equal(normalFatalCalls, 0);
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM t WHERE v = 'should-rollback'").get().c, 0);
   assert.equal(adapter.transactionSync(() => 'recovered'), 'recovered');
   await adapter.batch([adapter.prepare('INSERT INTO t (v) VALUES (?)').bind('after-commit-err')]);
+  assert.equal(normalFatalCalls, 0);
 
-  // 2c. ROLLBACK throws while db.isTransaction stays true -> throws explicit error (NOT swallowed)
-  const fakeRaw = {
-    isTransaction: false,
-    exec(sql) {
-      if (/BEGIN/i.test(sql)) { this.isTransaction = true; return; }
-      if (/ROLLBACK/i.test(sql)) { throw new Error('ROLLBACK_DISK_ERR'); }
-    },
-    prepare() { throw new Error('CB_ERR'); },
-  };
-  const fakeAdapter = createSqliteD1Adapter(fakeRaw);
-  assert.throws(() => {
-    fakeAdapter.transactionSync(() => { throw new Error('INNER_ERR'); });
-  }, /rollback failed; connection still in transaction/i);
+  // 2c. ROLLBACK fails in transactionSync while db.isTransaction remains true
+  {
+    const pRaw = new DatabaseSync(':memory:');
+    pRaw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT);');
+    let fatalCount = 0;
+    let fatalErr = null;
+    const pAdapter = createSqliteD1Adapter(pRaw, {
+      onFatal(err) { fatalCount++; fatalErr = err; },
+    });
+    const prePreparedRead = pAdapter.prepare('SELECT COUNT(*) AS c FROM t');
+    const prePreparedWrite = pAdapter.prepare('INSERT INTO t (v) VALUES (?)').bind('after-poison');
+
+    const pOrigExec = pRaw.exec.bind(pRaw);
+    pRaw.exec = (sql) => {
+      if (/^ROLLBACK/i.test(sql.trim())) throw new Error('SIMULATED_ROLLBACK_ERR');
+      return pOrigExec(sql);
+    };
+
+    // Original error is rethrown (NOT replaced by rollback error)
+    assert.throws(() => {
+      pAdapter.transactionSync((tx) => {
+        tx.prepare('INSERT INTO t (v) VALUES (?)').bind('uncommitted').run();
+        throw new Error('TX_ORIGINAL_ERR');
+      });
+    }, /TX_ORIGINAL_ERR/);
+
+    assert.equal(fatalCount, 1, 'onFatal must be called exactly once');
+    assert.match(fatalErr.message, /SIMULATED_ROLLBACK_ERR/);
+
+    // Every subsequent operation (including pre-prepared statements!) throws DB_CONNECTION_UNUSABLE
+    await assert.rejects(() => prePreparedRead.first(), /DB_CONNECTION_UNUSABLE/);
+    await assert.rejects(() => prePreparedWrite.run(), /DB_CONNECTION_UNUSABLE/);
+    assert.throws(() => pAdapter.prepare('SELECT 1'), /DB_CONNECTION_UNUSABLE/);
+    assert.throws(() => pAdapter.batch([]), /DB_CONNECTION_UNUSABLE/);
+    assert.throws(() => pAdapter.transactionSync(() => 1), /DB_CONNECTION_UNUSABLE/);
+    assert.equal(fatalCount, 1, 'onFatal must stay called only once');
+
+    // Verify no extra row was written after poison (restore exec and rollback to inspect clean DB)
+    pOrigExec('ROLLBACK');
+    assert.equal(pRaw.prepare('SELECT COUNT(*) AS c FROM t').get().c, 0);
+  }
+
+  // 2d. ROLLBACK fails in batch() while db.isTransaction remains true
+  {
+    const bRaw = new DatabaseSync(':memory:');
+    bRaw.exec('CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT UNIQUE);');
+    let fatalCount = 0;
+    const bAdapter = createSqliteD1Adapter(bRaw, {
+      onFatal() { fatalCount++; },
+    });
+    const preStmtRead = bAdapter.prepare('SELECT COUNT(*) AS c FROM t');
+    const preStmtWrite = bAdapter.prepare('INSERT INTO t (v) VALUES (?)').bind('nope');
+
+    const bOrigExec = bRaw.exec.bind(bRaw);
+    bRaw.exec = (sql) => {
+      if (/^ROLLBACK/i.test(sql.trim())) throw new Error('BATCH_ROLLBACK_ERR');
+      return bOrigExec(sql);
+    };
+
+    await assert.rejects(() => bAdapter.batch([
+      bAdapter.prepare('INSERT INTO t (v) VALUES (?)').bind('dup'),
+      bAdapter.prepare('INSERT INTO t (v) VALUES (?)').bind('dup'), // UNIQUE violation (original error)
+    ]), /UNIQUE constraint failed/i);
+
+    assert.equal(fatalCount, 1);
+    await assert.rejects(() => preStmtRead.first(), /DB_CONNECTION_UNUSABLE/);
+    await assert.rejects(() => preStmtWrite.run(), /DB_CONNECTION_UNUSABLE/);
+    assert.throws(() => bAdapter.prepare('SELECT 1'), /DB_CONNECTION_UNUSABLE/);
+    assert.throws(() => bAdapter.batch([]), /DB_CONNECTION_UNUSABLE/);
+    assert.throws(() => bAdapter.transactionSync(() => 1), /DB_CONNECTION_UNUSABLE/);
+
+    bOrigExec('ROLLBACK');
+    assert.equal(bRaw.prepare('SELECT COUNT(*) AS c FROM t').get().c, 0);
+  }
 }
 
 // =========================================================================

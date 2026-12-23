@@ -150,7 +150,12 @@ const MIME = {
 const IMMUTABLE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.woff2', '.woff', '.ttf', '.ico', '.mp4', '.webm']);
 
 const baseEnv = {
-  DB: createSqliteD1Adapter(db),
+  DB: createSqliteD1Adapter(db, {
+    onFatal() {
+      console.error('[serve-vps] FATAL DB_CONNECTION_UNUSABLE: rollback failed while transaction open; exiting for supervisor restart.');
+      process.exit(1);
+    },
+  }),
   ASSETS: {
     async fetch(req) {
       const u = new URL(req.url);

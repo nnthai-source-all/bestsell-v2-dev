@@ -10135,7 +10135,7 @@ function detectDuplicateTopLevelJsonKey(rawText) {
 }
 
 function parseStrictShopSubdomainBody(rawText) {
-  if (typeof rawText !== "string" || rawText.length > MAX_SHOP_SUBDOMAIN_BODY_BYTES) {
+  if (typeof rawText !== "string" || new TextEncoder().encode(rawText).byteLength > MAX_SHOP_SUBDOMAIN_BODY_BYTES) {
     return { ok: false, status: 400, code: "PAYLOAD_TOO_LARGE", error: "Dữ liệu gửi lên vượt quá giới hạn cho phép." };
   }
   if (detectDuplicateTopLevelJsonKey(rawText)) {
@@ -10255,6 +10255,69 @@ async function countManagedSubdomainsAsync(db, tenantId) {
   return { used: hosts.size, legacyHost, hosts };
 }
 
+async function getStrictShopSubdomainSession(request, env) {
+  const rawToken = extractSessionToken(request);
+  if (!rawToken || !env?.DB) return null;
+
+  const tokenHash = await sha256Hex(rawToken);
+  const row = await env.DB
+    .prepare("SELECT token, user_id, email, name, role, store_id, store_name, created_at, expires_at FROM staging_sessions WHERE token = ?")
+    .bind(tokenHash)
+    .first();
+  if (!row) return null;
+
+  const expMs = Date.parse(row.expires_at);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+    return null;
+  }
+
+  const authV2State = await detectAuthV2State(env.DB);
+  if (authV2State === AUTH_V2_STATE.UNVERIFIABLE) {
+    const err = new Error("AUTH_V2_STATE_UNVERIFIABLE");
+    err.code = "AUTH_V2_UNVERIFIABLE";
+    throw err;
+  }
+  if (authV2State === AUTH_V2_STATE.ABSENT) {
+    return { ...row, _authV2: false, _membershipActive: true };
+  }
+
+  const dbUser = await env.DB.prepare(
+    "SELECT id, email, alias, platform_role, status FROM users WHERE id = ? OR LOWER(email) = ? LIMIT 1"
+  ).bind(row.user_id, String(row.email || "").toLowerCase()).first();
+  if (!dbUser || dbUser.status !== "active") {
+    return null;
+  }
+
+  const dbMember = await env.DB.prepare(
+    "SELECT role, status, store_name FROM store_memberships WHERE user_id = ? AND LOWER(store_id) = LOWER(?) LIMIT 1"
+  ).bind(dbUser.id, row.store_id || "").first();
+
+  if (dbMember && dbMember.status === "active") {
+    return {
+      ...row,
+      user_id: dbUser.id,
+      role: dbMember.role,
+      store_name: dbMember.store_name || row.store_name,
+      platform_role: dbUser.platform_role,
+      _authV2: true,
+      _userStatus: dbUser.status,
+      _membershipActive: true,
+      _membershipStatus: "active",
+    };
+  }
+
+  return {
+    ...row,
+    user_id: dbUser.id,
+    role: "",
+    platform_role: dbUser.platform_role,
+    _authV2: true,
+    _userStatus: dbUser.status,
+    _membershipActive: false,
+    _membershipStatus: dbMember ? dbMember.status : "missing",
+  };
+}
+
 async function handleTenantShopSubdomainApi(request, env, url, hostCtx) {
   let stage = "init";
   try {
@@ -10275,7 +10338,7 @@ async function handleTenantShopSubdomainApi(request, env, url, hostCtx) {
     }
 
     stage = "auth";
-    const session = await getAuthenticatedSession(request, env);
+    const session = await getStrictShopSubdomainSession(request, env);
     if (!session) {
       return errorResponse(401, "UNAUTHENTICATED", "Vui lòng đăng nhập.");
     }
@@ -10371,7 +10434,16 @@ async function handleTenantShopSubdomainApi(request, env, url, hostCtx) {
       return errorResponse(originCheck.status, originCheck.code, originCheck.error);
     }
 
-    const rawBodyText = await request.text();
+    const rawBuf = await request.arrayBuffer();
+    if (rawBuf.byteLength > MAX_SHOP_SUBDOMAIN_BODY_BYTES) {
+      return errorResponse(400, "PAYLOAD_TOO_LARGE", "Dữ liệu gửi lên vượt quá giới hạn cho phép.");
+    }
+    let rawBodyText;
+    try {
+      rawBodyText = new TextDecoder("utf-8", { fatal: true }).decode(rawBuf);
+    } catch {
+      return errorResponse(400, "INVALID_JSON", "Dữ liệu gửi lên không hợp lệ.");
+    }
     const strictBody = parseStrictShopSubdomainBody(rawBodyText);
     if (!strictBody.ok) {
       return errorResponse(strictBody.status, strictBody.code, strictBody.error);
