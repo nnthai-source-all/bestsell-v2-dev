@@ -2,13 +2,19 @@ import {createSqliteD1Adapter} from './sqlite-d1-adapter.mjs';
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import vm from "node:vm";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(process.argv[2] || process.cwd());
-const worker = (await import(pathToFileURL(join(ROOT, "worker/index.js")))).default;
+const workerMod = await import(pathToFileURL(join(ROOT, "worker/index.js")));
+const worker = workerMod.default;
+const { OWNED_STORE_ID_TABLES, EXCLUDED_STORE_ID_TABLES, createSelfServeWithAutoRetry } = await import(
+  pathToFileURL(join(ROOT, "worker/shared/register-store-guard.js"))
+);
 
 const db = new DatabaseSync(":memory:");
 db.exec("PRAGMA foreign_keys = ON;");
@@ -3071,6 +3077,7 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
     const tableSeeders = [
       ["store_memberships", (d, sid) => d.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES ('m1','u-ext',?,'S','sales_agent','revoked','s',?)").run(sid, ts)],
       ["site_domains", (d, sid) => d.prepare("INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, created_at, updated_at) VALUES ('d1.bestsell.vn','site-1',?,'tok','pending','pending',0,?,?,?)").run(sid, ts, ts, ts)],
+      ["reserved_subdomains", (d, sid) => d.prepare("INSERT INTO reserved_subdomains (label, category, assigned_tenant_id, updated_by, updated_at) VALUES ('res-lbl', 'premium', ?, 'sys', ?)").run(sid, ts)],
       ["tenant_entitlements", (d, sid) => d.prepare("INSERT INTO tenant_entitlements (tenant_id, updated_at) VALUES (?, ?)").run(sid, ts)],
       ["plan_credit_periods", (d, sid) => d.prepare("INSERT INTO plan_credit_periods (tenant_id, period_ym, granted_allowance) VALUES (?, '2026-12', 100)").run(sid)],
       ["billing_invoices", (d, sid) => d.prepare("INSERT INTO billing_invoices (id, tenant_id, user_email, amount_vnd, transfer_code, qr_url, created_at, updated_at) VALUES ('inv1',?,'a@b.vn',1000,'TC1','https://qr',?,?)").run(sid, ts, ts)],
@@ -3114,6 +3121,106 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
       assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, memBefore, `Table '${tblName}' block must add 0 memberships`);
       assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0, `Table '${tblName}' block must send 0 emails`);
       iso.close();
+    }
+
+    // 8d. Unassigned reserved_subdomains (assigned_tenant_id = NULL) must NOT block registration
+    const unassDb = mkIsoDb();
+    unassDb.prepare("INSERT INTO reserved_subdomains (label, category, assigned_tenant_id, updated_by, updated_at) VALUES ('unassigned-lbl', 'premium', NULL, 'sys', ?)").run(ts);
+    const rUnass = await isoReg(unassDb, regIp(80), "unass.ok@example.com", "unassigned-lbl");
+    assert.equal(rUnass.status, 201, "Unassigned reserved_subdomains (assigned_tenant_id IS NULL) must not block register");
+    unassDb.close();
+
+    // 8e. Forced auto-generated collision retry against reserved_subdomains.assigned_tenant_id (both email & Google via shared helper)
+    const retryDb = mkIsoDb();
+    retryDb.prepare("INSERT INTO reserved_subdomains (label, category, assigned_tenant_id, updated_by, updated_at) VALUES ('vip-lbl', 'premium', 'STORE-COLLID01', 'sys', ?)").run(ts);
+    const retryAdapter = createSqliteD1Adapter(retryDb);
+    const resEmailRetry = await createSelfServeWithAutoRetry(
+      retryAdapter,
+      { userId: "usr-retry-email-1", email: "retry.email@example.com", alias: "E", phone: "", storeName: "S", passwordHash: "h", emailVerifiedAt: null, status: "pending_verification", invitedBy: "self_register", now: ts },
+      null,
+      (attempt) => (attempt === 0 ? "store-collid01" : "store-emailok1")
+    );
+    assert.equal(resEmailRetry.ok, true);
+    assert.equal(resEmailRetry.storeId, "store-emailok1");
+    const resGoogleRetry = await createSelfServeWithAutoRetry(
+      retryAdapter,
+      { userId: "usr-retry-google-1", email: "retry.google@example.com", alias: "G", phone: "", storeName: "S", passwordHash: "google_oauth_only", emailVerifiedAt: ts, status: "active", invitedBy: "google_oauth", now: ts },
+      null,
+      (attempt) => (attempt === 0 ? "store-collid01" : "store-googlok1")
+    );
+    assert.equal(resGoogleRetry.ok, true);
+    assert.equal(resGoogleRetry.storeId, "store-googlok1");
+    assert.equal(retryDb.prepare("SELECT COUNT(*) AS c FROM store_memberships WHERE LOWER(store_id) = 'store-collid01'").get().c, 0);
+    retryDb.close();
+
+    // 8f. Missing table in guard list -> 503 generic message, no internal error leak, 0 users/memberships/emails
+    const brokenTblDb = mkIsoDb();
+    brokenTblDb.exec("DROP TABLE glp_page_versions; DROP TABLE glp_page_locales; DROP TABLE glp_pages;");
+    const rBroken = await isoReg(brokenTblDb, regIp(81), "broken.tbl@example.com", "fresh-broken-shop");
+    assert.equal(rBroken.status, 503, "Missing table in guard list must fail closed with 503");
+    const dBroken = await rBroken.json();
+    assert.equal(dBroken.code, "STORE_CLAIM_CHECK_UNAVAILABLE");
+    assert.equal(dBroken.error, "Hệ thống đang bận, vui lòng thử lại sau.");
+    assert.ok(!JSON.stringify(dBroken).includes("glp_pages") && !JSON.stringify(dBroken).includes("no such table"));
+    assert.equal(brokenTblDb.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0);
+    assert.equal(brokenTblDb.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, 0);
+    assert.equal(brokenTblDb.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0);
+    brokenTblDb.close();
+
+    // 8g. Static schema-vs-list audit (all drizzle/*.sql) + negative case for unlisted fake table
+    const auditSchemaCoverage = (extraSql = null) => {
+      const sDb = mkIsoDb();
+      if (extraSql) sDb.exec(extraSql);
+      const ownedSet = new Set(OWNED_STORE_ID_TABLES.map(([t, c]) => `${t}.${c}`));
+      const excludedSet = new Set(EXCLUDED_STORE_ID_TABLES.map(([t, c, reason]) => {
+        assert.ok(reason && reason.length > 5, `Excluded entry ${t}.${c} must have a reason`);
+        return `${t}.${c}`;
+      }));
+      const tables = sDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name);
+      const unlisted = [];
+      for (const t of tables) {
+        for (const col of sDb.prepare(`PRAGMA table_info(${t})`).all()) {
+          if (/^(store_id|tenant_id)$|_(store_id|tenant_id)$/i.test(col.name)) {
+            const key = `${t}.${col.name}`;
+            if (!ownedSet.has(key) && !excludedSet.has(key)) unlisted.push(key);
+          }
+        }
+      }
+      sDb.close();
+      return unlisted;
+    };
+    assert.deepEqual(auditSchemaCoverage(), [], "Every store_id/tenant_id/*_store_id/*_tenant_id column in drizzle/*.sql must be in OWNED or EXCLUDED");
+    assert.deepEqual(
+      auditSchemaCoverage("CREATE TABLE fake_unlisted_biz (id TEXT PRIMARY KEY, custom_tenant_id TEXT NOT NULL);"),
+      ["fake_unlisted_biz.custom_tenant_id"],
+      "Negative schema audit must flag unlisted fake table column"
+    );
+
+    // 8h. Read-only preflight script test on fake SQLite file (aggregate counts only, zero PII/storeId leak)
+    const tmpPreflightPath = join(tmpdir(), `bestsell-preflight-test-${Date.now()}.sqlite`);
+    try {
+      const pDb = new DatabaseSync(tmpPreflightPath);
+      pDb.exec("PRAGMA foreign_keys = ON;");
+      for (const { tag } of journal.entries) {
+        pDb.exec(readFileSync(join(drizzleDir, tag + ".sql"), "utf8"));
+      }
+      pDb.prepare("INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, status, created_at, updated_at) VALUES ('u1','secret1@example.com','A','','S','x','user','active',?,?), ('u2','secret2@example.com','B','','S','x','user','active',?,?)").run(ts, ts, ts, ts);
+      pDb.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES ('m1','u1','secret-multi-shop','S','tenant_owner','active','s',?), ('m2','u2','SECRET-MULTI-SHOP','S','tenant_owner','active','s',?)").run(ts, ts);
+      pDb.prepare("INSERT INTO tenant_products (id, store_id, name, slug, created_at, updated_at) VALUES ('p1','secret-orphan-shop','P','p',?,?)").run(ts, ts);
+      pDb.prepare("INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, created_at, updated_at) VALUES ('shophongto.bestsell.vn','shop-shophongto','shophongto','bestsell-managed-subdomain','verified','active',1,?,?,?)").run(ts, ts, ts);
+      pDb.close();
+      const out = execFileSync(process.execPath, [join(ROOT, "scripts/preflight-register-guard.mjs"), tmpPreflightPath], { encoding: "utf8" });
+      assert.ok(out.includes(`CHECK_A_SCHEMA_PAIRS=PASS (${OWNED_STORE_ID_TABLES.length}/${OWNED_STORE_ID_TABLES.length})`));
+      assert.ok(out.includes("CHECK_B_COMBINED_PREPARE=PASS"));
+      assert.ok(out.includes("CHECK_C_MULTI_ACTIVE_OWNER_STORES=1"));
+      assert.ok(out.includes("CHECK_D_STORES_WITHOUT_ACTIVE_OWNER=2")); // secret-orphan-shop + shophongto
+      assert.ok(out.includes("CHECK_E_LEGACY_SITE_DOMAINS_COUNT=1"));
+      assert.ok(out.includes("CHECK_E_LEGACY_RESERVED_SUBDOMAINS_COUNT=0"));
+      for (const secret of ["secret-multi-shop", "secret-orphan-shop", "secret1@example.com", "shophongto"]) {
+        assert.ok(!out.toLowerCase().includes(secret), `Preflight output must never leak '${secret}'`);
+      }
+    } finally {
+      try { unlinkSync(tmpPreflightPath); } catch {}
     }
   }
 }
