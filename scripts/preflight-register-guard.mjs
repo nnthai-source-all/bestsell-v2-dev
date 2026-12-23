@@ -3,7 +3,7 @@
 // Prints ONLY aggregate counts and PASS/FAIL statuses — NEVER store IDs, emails, domains, or names.
 import { DatabaseSync } from "node:sqlite";
 import { OWNED_STORE_ID_TABLES, STORE_ID_IN_USE_EXISTS_SQL } from "../worker/shared/register-store-guard.js";
-import { LEGACY_COMPAT_SHOP_HOSTS } from "../worker/shared/host-routing.js";
+import { LEGACY_COMPAT_SHOP_HOSTS, isSupportedShopStoreId } from "../worker/shared/host-routing.js";
 
 const dbPath = process.argv[2];
 if (!dbPath) {
@@ -79,6 +79,14 @@ try {
   const rsCount = db.prepare(`SELECT COUNT(*) AS n FROM reserved_subdomains WHERE LOWER(label) IN (${labelPlaceholders}) OR LOWER(COALESCE(assigned_tenant_id, '')) IN (${labelPlaceholders})`).get(...legacyLabels, ...legacyLabels).n;
   console.log(`CHECK_E_LEGACY_SITE_DOMAINS_COUNT=${sdCount}`);
   console.log(`CHECK_E_LEGACY_RESERVED_SUBDOMAINS_COUNT=${rsCount}`);
+
+  // (f) Count distinct store_ids in store_memberships / tenant_store_settings that do not satisfy shop-page storeId rule
+  const storeRows = db.prepare(
+    "SELECT DISTINCT LOWER(store_id) AS sid FROM store_memberships WHERE store_id IS NOT NULL AND TRIM(store_id) <> '' " +
+    "UNION SELECT DISTINCT LOWER(store_id) AS sid FROM tenant_store_settings WHERE store_id IS NOT NULL AND TRIM(store_id) <> ''"
+  ).all();
+  const unsupportedCount = storeRows.filter((r) => !isSupportedShopStoreId(r.sid)).length;
+  console.log(`CHECK_F_UNSUPPORTED_SHOP_STORE_IDS=${unsupportedCount}`);
 
   if (!checkAOk || !checkBOk) process.exit(1);
 } finally {

@@ -1,10 +1,14 @@
 import { monthlyGrantStatements, paidTermStatus } from "./shared/billing-reconciliation.js";
 import {
   LEGACY_COMPAT_SHOP_HOSTS,
+  PROTECTED_LEGACY_HOSTS,
   buildHostMappingGuardStatement,
   classifyRequestHost,
   checkTenantHostRoutePolicy,
+  getLegacyHostForTenant,
   isHostMappingGuardError,
+  isProtectedLegacyHost,
+  isSupportedShopStoreId,
   requireStrictSameOrigin,
   verifyExpectedStoreId,
   verifyNoConflictingStoreParams,
@@ -4069,6 +4073,9 @@ async function handlePlatformAdminRoutes(request, env, url) {
     if (error) return error;
     const parsed = normalizeBestSellSubdomain(body?.label);
     if (!parsed.ok) return errorResponse(400, parsed.code, parsed.error);
+    if (isProtectedLegacyHost(parsed.host)) {
+      return errorResponse(409, "RESERVED_SUBDOMAIN", "Không thể tạo, sửa hoặc xóa giữ chỗ cho tên miền phụ ngoại lệ đang được bảo vệ.");
+    }
     if (method === "DELETE") {
       await db.prepare("DELETE FROM reserved_subdomains WHERE label=?").bind(parsed.label).run();
       return jsonResponse(200, { ok: true });
@@ -6734,6 +6741,9 @@ const PREMIUM_SUBDOMAIN_LABELS = new Set(["shop", "live", "vip", "sale", "spa"])
 async function checkTenantSubdomain(db, tenantId, raw) {
   const result = normalizeBestSellSubdomain(raw);
   if (!result.ok) return result;
+  if (isProtectedLegacyHost(result.host)) {
+    return { ok: false, code: "RESERVED_SUBDOMAIN", error: "Tên miền phụ này đang được bảo vệ cho cửa hàng hiện hữu." };
+  }
   const row = await db.prepare("SELECT assigned_tenant_id FROM reserved_subdomains WHERE label=?")
     .bind(result.label).first();
   if (row?.assigned_tenant_id === tenantId) return result;

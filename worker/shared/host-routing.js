@@ -13,6 +13,32 @@ export const LEGACY_COMPAT_SHOP_HOSTS = Object.freeze({
   "thao-rita.bestsell.vn": "thao-rita",
 });
 
+export const PROTECTED_LEGACY_HOSTS = new Set(
+  Object.keys(LEGACY_COMPAT_SHOP_HOSTS).map((h) => h.toLowerCase())
+);
+
+export function isProtectedLegacyHost(host) {
+  const clean = String(host || "").trim().toLowerCase().replace(/:\d+$/, "").replace(/\.+$/, "");
+  return Boolean(clean && PROTECTED_LEGACY_HOSTS.has(clean));
+}
+
+export function getLegacyHostForTenant(tenantId) {
+  const clean = String(tenantId || "").trim().toLowerCase();
+  if (!clean) return null;
+  for (const [host, tid] of Object.entries(LEGACY_COMPAT_SHOP_HOSTS)) {
+    if (String(tid).toLowerCase() === clean) return host.toLowerCase();
+  }
+  return null;
+}
+
+// Must match saas-ui/js/shop-page.js bindCanonicalStoreId() regex verbatim
+export const SHOP_PAGE_STORE_ID_RE = /^[a-z0-9][a-z0-9-]{0,79}$/;
+
+export function isSupportedShopStoreId(storeId) {
+  const clean = String(storeId || "").trim().toLowerCase();
+  return SHOP_PAGE_STORE_ID_RE.test(clean);
+}
+
 // Only explicitly configured system subdomains pass through as system hosts;
 // all other reserved/system subdomains (admin, api, app, mail, ...) return 404.
 export const ALLOWED_SYSTEM_SUBDOMAINS = new Set(["www1", "staging"]);
