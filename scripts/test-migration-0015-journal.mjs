@@ -241,7 +241,7 @@ const expectedSchema = inspectBillingSchema(journalDb);
 const helperDb = new DatabaseSync(":memory:");
 {
   const env = { DB: createSqliteD1Adapter(helperDb) };
-  const res = await worker.fetch(new Request("https://bestsell.example/api/billing/webhook", {
+  const res = await worker.fetch(new Request("https://bestsell.vn/api/billing/webhook", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content: "BS123456", transferAmount: 10000 }),
@@ -410,7 +410,7 @@ const helperDb = new DatabaseSync(":memory:");
 
   // 5d. Trial activation via real worker HTTP route -> (200, 200, 0), and preserves existing topup
   const env = { DB: d1 };
-  const ORIGIN = "https://bestsell.example";
+  const ORIGIN = "https://bestsell.vn";
   const createOwnerSession = async (userId, email, storeId) => {
     const rawTok = "tok_" + storeId + "_" + "a".repeat(48);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawTok));

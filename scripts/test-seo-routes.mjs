@@ -31,14 +31,14 @@ const d1 = createSqliteD1Adapter(db);
 // 1. Staging default (ALLOW_PUBLIC_SEO_INDEX not set) -> strict Disallow: / + empty sitemap + X-Robots-Tag: noindex, nofollow
 {
   const env = { DB: d1, CSP_MODE: 'enforce' };
-  const rRobots = await worker.fetch(new Request('https://staging.example/robots.txt'), env);
+  const rRobots = await worker.fetch(new Request('https://staging.bestsell.vn/robots.txt'), env);
   assert.equal(rRobots.status, 200);
   assert.equal(rRobots.headers.get('X-Robots-Tag'), 'noindex, nofollow');
   const robotsText = await rRobots.text();
   assert.match(robotsText, /Disallow: \//);
   assert.doesNotMatch(robotsText, /Sitemap:/);
 
-  const rMap = await worker.fetch(new Request('https://staging.example/sitemap.xml'), env);
+  const rMap = await worker.fetch(new Request('https://staging.bestsell.vn/sitemap.xml'), env);
   assert.equal(rMap.status, 200);
   assert.equal(rMap.headers.get('X-Robots-Tag'), 'noindex, nofollow');
   const mapXml = await rMap.text();
@@ -46,14 +46,14 @@ const d1 = createSqliteD1Adapter(db);
   assert.ok(!mapXml.includes('pub-re-seo'), 'Staging sitemap must not leak URLs');
   assert.ok(!mapXml.includes('store-seo-1'), 'Staging sitemap must not leak studio URLs');
 
-  const rPost = await worker.fetch(new Request('https://staging.example/robots.txt', { method: 'POST' }), env);
+  const rPost = await worker.fetch(new Request('https://staging.bestsell.vn/robots.txt', { method: 'POST' }), env);
   assert.equal(rPost.status, 405);
 }
 
 // 2. Production SEO enabled (ALLOW_PUBLIC_SEO_INDEX=1) -> selective Disallow for admin/API + dynamic sitemap of published-only pages
 {
   const env = { DB: d1, ALLOW_PUBLIC_SEO_INDEX: '1', CSP_MODE: 'enforce' };
-  const rRobots = await worker.fetch(new Request('https://bestsell.example/robots.txt'), env);
+  const rRobots = await worker.fetch(new Request('https://bestsell.vn/robots.txt'), env);
   assert.equal(rRobots.status, 200);
   assert.equal(rRobots.headers.get('X-Robots-Tag'), null);
   const robotsText = await rRobots.text();
@@ -61,16 +61,16 @@ const d1 = createSqliteD1Adapter(db);
   assert.ok(robotsText.includes('Disallow: /api/'));
   assert.ok(robotsText.includes('Disallow: /platform-admin'));
   assert.ok(robotsText.includes('Disallow: /saas-ui/builder.html'));
-  assert.ok(robotsText.includes('Sitemap: https://bestsell.example/sitemap.xml'));
+  assert.ok(robotsText.includes('Sitemap: https://bestsell.vn/sitemap.xml'));
 
-  const rMap = await worker.fetch(new Request('https://bestsell.example/sitemap.xml'), env);
+  const rMap = await worker.fetch(new Request('https://bestsell.vn/sitemap.xml'), env);
   assert.equal(rMap.status, 200);
   assert.equal(rMap.headers.get('X-Robots-Tag'), null);
   const mapXml = await rMap.text();
-  assert.ok(mapXml.includes('<loc>https://bestsell.example/</loc>'));
-  assert.ok(mapXml.includes('<loc>https://bestsell.example/bds</loc>'));
-  assert.ok(mapXml.includes('<loc>https://bestsell.example/pub-re-seo</loc>'));
-  assert.ok(mapXml.includes('<loc>https://bestsell.example/sites/store-seo-1/home</loc>'));
+  assert.ok(mapXml.includes('<loc>https://bestsell.vn/</loc>'));
+  assert.ok(mapXml.includes('<loc>https://bestsell.vn/bds</loc>'));
+  assert.ok(mapXml.includes('<loc>https://bestsell.vn/pub-re-seo</loc>'));
+  assert.ok(mapXml.includes('<loc>https://bestsell.vn/sites/store-seo-1/home</loc>'));
   assert.ok(!mapXml.includes('draft-only-re'), 'Unpublished RE project must not appear in sitemap');
   assert.ok(!mapXml.includes('/sites/store-seo-1/contact'), 'Draft-only studio page must not appear in sitemap');
 }
@@ -78,7 +78,7 @@ const d1 = createSqliteD1Adapter(db);
 // 3. Static saas-ui pages: only the public marketing pages lose noindex, and only when SEO is enabled
 {
   const ASSETS = { fetch: async () => new Response('<html></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' } }) };
-  const get = (env, path) => worker.fetch(new Request('https://bestsell.example' + path), env);
+  const get = (env, path) => worker.fetch(new Request('https://bestsell.vn' + path), env);
   const staging = { DB: d1, CSP_MODE: 'enforce', ASSETS };
   const prod = { ...staging, ALLOW_PUBLIC_SEO_INDEX: '1' };
   for (const path of ['/saas-ui/index.html', '/saas-ui/pricing.html', '/saas-ui/templates.html', '/saas-ui/showcase.html']) {
