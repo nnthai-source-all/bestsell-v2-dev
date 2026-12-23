@@ -1,6 +1,7 @@
-import { monthlyGrantStatements, paidTermStatus } from "./shared/billing-reconciliation.js";
+import { evaluateBillingExpiry, monthlyGrantStatements, paidTermStatus } from "./shared/billing-reconciliation.js";
 import {
   LEGACY_COMPAT_SHOP_HOSTS,
+  MANAGED_SUBDOMAIN_TOKEN,
   PROTECTED_LEGACY_HOSTS,
   buildHostMappingGuardStatement,
   classifyRequestHost,
@@ -14,11 +15,14 @@ import {
   verifyNoConflictingStoreParams,
 } from "./shared/host-routing.js";
 import {
+  OWNED_STORE_ID_ONLY_EXISTS_SQL,
+  bindOwnedStoreIdOnlyArgs,
   createSelfServeUserAndOwnerStoreAtomic,
   createSelfServeWithAutoRetry,
   isStoreIdInUseInDb,
 } from "./shared/register-store-guard.js";
 import { PLAN_CATALOG } from "./shared/plan-catalog.js";
+import { isSubdomainClaimsOpen } from "./shared/release-switches.js";
 import { billingOffer, reconcileBillingInvoice, settlePlanSubscription, subscriptionTerms } from "./shared/billing-reconciliation.js";
 import {
   VN_BANKS,
@@ -4012,24 +4016,18 @@ async function loadBillingTrial(db, tenantId, planTier) {
     "SELECT tenant_id, amount_vnd, approved_at, approved_by, duration_months, plan_tier, transfer_code FROM billing_invoices " +
     "WHERE tenant_id=? AND status='approved' AND duration_months>0 ORDER BY approved_at,id"
   ).bind(tenantId).all();
-  const rows = history.results || [];
-  const claimed = rows.some(row => row.amount_vnd === 0);
-  const trial = rows.find(row => row.amount_vnd === 0 && row.approved_by === "system_trial");
-  const paidRows = rows.filter(row => row.plan_tier && row.amount_vnd > 0);
-  const hasPaidPlan = tier !== "basic_1site" || paidRows.length > 0;
-  const end = trial && subscriptionTerms([trial]).get(tenantId);
-  const isCurrent = Boolean(end && !hasPaidPlan);
   const now = Date.now();
+  const state = evaluateBillingExpiry(history.results || [], tenantId, tier, now);
   return {
-    paidTerm: paidTermStatus(paidRows, tenantId, tier, now),
-    eligible: !claimed && !hasPaidPlan, claimed, isCurrent,
-    receipt: end ? {
-      code: trial.transfer_code, planName: "Gói khởi nghiệp", issuedAt: trial.approved_at,
-      expiresAt: new Date(end).toISOString(), unitPriceVnd: 0, discountPercent: 100, totalVnd: 0,
+    paidTerm: state.paidTerm,
+    eligible: state.eligible, claimed: state.claimed, isCurrent: state.isCurrent,
+    receipt: state.end ? {
+      code: state.trial.transfer_code, planName: "Gói khởi nghiệp", issuedAt: state.trial.approved_at,
+      expiresAt: new Date(state.end).toISOString(), unitPriceVnd: 0, discountPercent: 100, totalVnd: 0,
     } : null,
-    expiresAt: end ? new Date(end).toISOString() : null,
-    daysRemaining: isCurrent ? Math.max(0, Math.ceil((end - now) / 86400000)) : null,
-    expired: isCurrent && end <= now,
+    expiresAt: state.end ? new Date(state.end).toISOString() : null,
+    daysRemaining: state.isCurrent ? Math.max(0, Math.ceil((state.end - now) / 86400000)) : null,
+    expired: state.expired,
   };
 }
 
@@ -10024,6 +10022,377 @@ async function handleSitemapXml(request, env, url) {
   return new Response(body, { status: 200, headers });
 }
 
+const SHOP_SUBDOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const FORBIDDEN_SUBDOMAIN_QUERY_KEYS = new Set(["shop", "storeid", "store_id", "tenantid", "tenant_id"]);
+
+function validateShopSubdomainLabel(raw) {
+  if (typeof raw !== "string") {
+    return { ok: false, code: "INVALID_SUBDOMAIN", error: "Tên miền phụ không hợp lệ." };
+  }
+  const label = raw.trim().toLowerCase();
+  if (!SHOP_SUBDOMAIN_LABEL_RE.test(label)) {
+    return {
+      ok: false,
+      code: "INVALID_SUBDOMAIN",
+      error: "Tên miền phụ chỉ gồm chữ thường a-z, số 0-9 và dấu gạch ngang ở giữa (1–63 ký tự).",
+    };
+  }
+  return { ok: true, label, host: `${label}.bestsell.vn` };
+}
+
+function computeAllowedShopSubdomains(entitlements) {
+  const plan = PLAN_CATALOG[entitlements?.planTier] || PLAN_CATALOG.basic_1site;
+  return Math.max(Number(entitlements?.maxSubdomains ?? plan.subdomains ?? 0), Number(plan.shopSubdomains ?? 1));
+}
+
+function countManagedSubdomainsSync(tx, tenantId) {
+  const rows = tx.prepare(
+    "SELECT LOWER(domain) AS domain FROM site_domains WHERE LOWER(tenant_id) = LOWER(?) AND verification_token = ?"
+  ).bind(tenantId, MANAGED_SUBDOMAIN_TOKEN).all().results || [];
+  const hosts = new Set();
+  for (const r of rows) {
+    if (r?.domain) hosts.add(String(r.domain).trim().toLowerCase());
+  }
+  const legacyHost = getLegacyHostForTenant(tenantId);
+  if (legacyHost) hosts.add(legacyHost.toLowerCase());
+  return { used: hosts.size, legacyHost, hosts };
+}
+
+async function countManagedSubdomainsAsync(db, tenantId) {
+  const res = await db.prepare(
+    "SELECT LOWER(domain) AS domain FROM site_domains WHERE LOWER(tenant_id) = LOWER(?) AND verification_token = ?"
+  ).bind(tenantId, MANAGED_SUBDOMAIN_TOKEN).all();
+  const hosts = new Set();
+  for (const r of (res?.results || [])) {
+    if (r?.domain) hosts.add(String(r.domain).trim().toLowerCase());
+  }
+  const legacyHost = getLegacyHostForTenant(tenantId);
+  if (legacyHost) hosts.add(legacyHost.toLowerCase());
+  return { used: hosts.size, legacyHost, hosts };
+}
+
+async function handleTenantShopSubdomainApi(request, env, url, hostCtx) {
+  if (!hostCtx || hostCtx.kind !== "main") {
+    return errorResponse(404, "NOT_FOUND", "Không tìm thấy endpoint trên tên miền này.");
+  }
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "POST") {
+    return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
+  }
+  if (!env?.DB) {
+    return errorResponse(503, "DB_UNAVAILABLE", "Chưa kết nối cơ sở dữ liệu.");
+  }
+  for (const key of url.searchParams.keys()) {
+    if (FORBIDDEN_SUBDOMAIN_QUERY_KEYS.has(String(key).trim().toLowerCase())) {
+      return errorResponse(403, "TENANT_OVERRIDE_FORBIDDEN", "Không cho phép chỉ định cửa hàng qua tham số URL.");
+    }
+  }
+
+  const session = await getAuthenticatedSession(request, env);
+  if (!session) {
+    return errorResponse(401, "UNAUTHENTICATED", "Vui lòng đăng nhập.");
+  }
+  if (!session._membershipActive || session.role !== "tenant_owner") {
+    return errorResponse(403, "OWNER_REQUIRED", "Chỉ chủ cửa hàng mới có quyền quản lý tên miền phụ.");
+  }
+  const tenant = String(session.store_id || "").trim().toLowerCase();
+  if (!tenant) {
+    return errorResponse(400, "STORE_CONTEXT_REQUIRED", "Không xác định được cửa hàng hiện tại. Vui lòng tải lại trang.");
+  }
+
+  if (method === "GET") {
+    try {
+      const legacyHost = getLegacyHostForTenant(tenant);
+      const shopSiteId = `shop-${tenant}`;
+      const shopRes = await env.DB.prepare(
+        "SELECT LOWER(domain) AS domain FROM site_domains WHERE LOWER(tenant_id) = LOWER(?) AND site_id = ? AND verification_token = ?"
+      ).bind(tenant, shopSiteId, MANAGED_SUBDOMAIN_TOKEN).all();
+      const shopRows = shopRes?.results || [];
+      if (shopRows.length > 1) {
+        return errorResponse(409, "SUBDOMAIN_STATE_INVALID", "Trạng thái tên miền phụ của cửa hàng không hợp lệ. Vui lòng liên hệ hỗ trợ.");
+      }
+      const host = legacyHost || (shopRows.length === 1 ? String(shopRows[0].domain).trim().toLowerCase() : null);
+      const legacy = Boolean(legacyHost);
+      const locked = Boolean(host);
+      const unsupported = !isSupportedShopStoreId(tenant);
+      const claimsOpen = isSubdomainClaimsOpen();
+
+      const entRow = await env.DB.prepare("SELECT * FROM tenant_entitlements WHERE tenant_id = ? LIMIT 1").bind(tenant).first();
+      const entitlements = formatEntitlementRow(tenant, entRow);
+      const allowed = computeAllowedShopSubdomains(entitlements);
+      const { used } = await countManagedSubdomainsAsync(env.DB, tenant);
+
+      let suggestion = null;
+      if (!host && !unsupported && claimsOpen && used < allowed) {
+        const candParsed = validateShopSubdomainLabel(tenant);
+        if (candParsed.ok && !isSystemSubdomain(candParsed.label) && !isProtectedLegacyHost(candParsed.host)) {
+          const invRes = await env.DB.prepare(
+            "SELECT tenant_id, amount_vnd, approved_at, approved_by, duration_months, plan_tier, transfer_code FROM billing_invoices " +
+            "WHERE tenant_id = ? AND status = 'approved' AND duration_months > 0 ORDER BY approved_at, id"
+          ).bind(tenant).all();
+          const billing = evaluateBillingExpiry(invRes?.results || [], tenant, entitlements.planTier, Date.now());
+          const notExpired = billing.paidTerm?.status !== "expired" && !billing.expired;
+          if (notExpired) {
+            const reservedRow = await env.DB.prepare(
+              "SELECT assigned_tenant_id FROM reserved_subdomains WHERE LOWER(label) = LOWER(?) LIMIT 1"
+            ).bind(candParsed.label).first();
+            const assignedToCaller = Boolean(
+              reservedRow?.assigned_tenant_id && String(reservedRow.assigned_tenant_id).trim().toLowerCase() === tenant
+            );
+            const reservedBlocked = !assignedToCaller && (
+              Boolean(reservedRow) || candParsed.label.length <= 3 || PREMIUM_SUBDOMAIN_LABELS.has(candParsed.label)
+            );
+            if (!reservedBlocked) {
+              const domainTaken = await env.DB.prepare(
+                "SELECT 1 FROM site_domains WHERE LOWER(domain) = LOWER(?) LIMIT 1"
+              ).bind(candParsed.host).first();
+              if (!domainTaken) {
+                suggestion = candParsed.label;
+              }
+            }
+          }
+        }
+      }
+
+      return jsonResponse(200, {
+        ok: true,
+        storeId: tenant,
+        storeName: session.store_name || tenant,
+        host,
+        locked,
+        legacy,
+        claimsOpen,
+        used,
+        allowed,
+        unsupported,
+        suggestion,
+      });
+    } catch {
+      return errorResponse(503, "SUBDOMAIN_STATE_UNAVAILABLE", "Không thể tải thông tin tên miền phụ lúc này.");
+    }
+  }
+
+  // POST /api/tenant/shop-subdomain
+  const originCheck = requireStrictSameOrigin(request, url);
+  if (!originCheck.ok) {
+    return errorResponse(originCheck.status, originCheck.code, originCheck.error);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse(400, "INVALID_JSON", "Dữ liệu gửi lên không hợp lệ.");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return errorResponse(400, "INVALID_JSON", "Dữ liệu gửi lên không hợp lệ.");
+  }
+
+  const confirmedStoreId = typeof body.storeId === "string" ? body.storeId.trim().toLowerCase() : "";
+  if (!confirmedStoreId) {
+    return errorResponse(400, "STORE_CONTEXT_REQUIRED", "Vui lòng tải lại trang.");
+  }
+  for (const extraKey of ["shop", "tenantId", "tenant_id", "store_id"]) {
+    if (Object.hasOwn(body, extraKey) && body[extraKey] !== undefined && body[extraKey] !== null) {
+      const val = String(body[extraKey]).trim().toLowerCase();
+      if (val !== confirmedStoreId) {
+        return errorResponse(403, "TENANT_OVERRIDE_FORBIDDEN", "Tham số cửa hàng không khớp.");
+      }
+    }
+  }
+  if (confirmedStoreId !== tenant) {
+    return errorResponse(409, "STORE_CONTEXT_CHANGED", "Cửa hàng đang mở đã thay đổi. Vui lòng tải lại trang.");
+  }
+
+  const parsed = validateShopSubdomainLabel(body.label);
+  if (!parsed.ok) {
+    return errorResponse(400, parsed.code, parsed.error);
+  }
+  const { label, host } = parsed;
+
+  if (typeof env.DB.transactionSync !== "function") {
+    return errorResponse(503, "TRANSACTIONAL_WRITE_UNAVAILABLE", "Hệ thống lưu trữ chưa hỗ trợ giao dịch đồng bộ.");
+  }
+
+  const rawToken = extractSessionToken(request);
+  if (!rawToken) {
+    return errorResponse(401, "UNAUTHENTICATED", "Vui lòng đăng nhập.");
+  }
+  const tokenHash = await sha256Hex(rawToken);
+  const ip = requestClientIp(request, env);
+  const ua = requestUserAgent(request);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  let txResult;
+  try {
+    txResult = env.DB.transactionSync((tx) => {
+      // Pre-step 3 (P1.1): Re-read live session, user, store_id, and active tenant_owner membership inside transaction
+      const liveSession = tx.prepare(
+        "SELECT token, user_id, email, store_id, expires_at FROM staging_sessions WHERE token = ? LIMIT 1"
+      ).bind(tokenHash).first();
+      if (!liveSession) {
+        return { status: 401, code: "UNAUTHENTICATED", error: "Phiên đăng nhập không còn hiệu lực. Vui lòng đăng nhập lại." };
+      }
+      const expMs = Date.parse(liveSession.expires_at);
+      if (Number.isFinite(expMs) && expMs <= nowMs) {
+        return { status: 401, code: "UNAUTHENTICATED", error: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." };
+      }
+      const liveUser = tx.prepare(
+        "SELECT id, email, status FROM users WHERE id = ? OR LOWER(email) = ? LIMIT 1"
+      ).bind(liveSession.user_id, String(liveSession.email || "").toLowerCase()).first();
+      if (!liveUser || liveUser.status !== "active") {
+        return { status: 401, code: "UNAUTHENTICATED", error: "Tài khoản không còn hoạt động." };
+      }
+      const liveTenant = String(liveSession.store_id || "").trim().toLowerCase();
+      if (liveTenant !== confirmedStoreId) {
+        return { status: 409, code: "STORE_CONTEXT_CHANGED", error: "Cửa hàng đang mở đã thay đổi. Vui lòng tải lại trang." };
+      }
+      const callerMember = tx.prepare(
+        "SELECT role, status FROM store_memberships WHERE user_id = ? AND LOWER(store_id) = LOWER(?) LIMIT 1"
+      ).bind(liveUser.id, liveTenant).first();
+      if (!callerMember || callerMember.status !== "active" || callerMember.role !== "tenant_owner") {
+        return { status: 403, code: "OWNER_REQUIRED", error: "Chỉ chủ cửa hàng đang hoạt động mới có quyền chọn tên miền phụ." };
+      }
+
+      // Step 3: Existing host check (idempotent on same host, locked on different host)
+      const legacyHost = getLegacyHostForTenant(liveTenant);
+      const shopSiteId = `shop-${liveTenant}`;
+      const shopRows = tx.prepare(
+        "SELECT LOWER(domain) AS domain FROM site_domains WHERE LOWER(tenant_id) = LOWER(?) AND site_id = ? AND verification_token = ?"
+      ).bind(liveTenant, shopSiteId, MANAGED_SUBDOMAIN_TOKEN).all().results || [];
+      if (shopRows.length > 1) {
+        return { status: 409, code: "SUBDOMAIN_STATE_INVALID", error: "Trạng thái tên miền phụ của cửa hàng không hợp lệ. Vui lòng liên hệ hỗ trợ." };
+      }
+      const existingHost = legacyHost || (shopRows.length === 1 ? String(shopRows[0].domain).trim().toLowerCase() : null);
+      if (existingHost) {
+        if (existingHost === host) {
+          return { status: 200, body: { ok: true, host: existingHost, locked: true, created: false } };
+        }
+        return { status: 409, code: "SUBDOMAIN_LOCKED", error: "Tên miền phụ không đổi được sau khi chọn." };
+      }
+
+      // P1.2: Verify store_id is supported by shop-page.js canonical store_id regex
+      if (!isSupportedShopStoreId(liveTenant)) {
+        return { status: 409, code: "STORE_ID_UNSUPPORTED", error: "Mã cửa hàng này chưa hỗ trợ tên miền phụ. Vui lòng liên hệ hỗ trợ." };
+      }
+
+      // Step 4: Release switch check
+      if (!isSubdomainClaimsOpen()) {
+        return { status: 503, code: "SUBDOMAIN_CLAIMS_PAUSED", error: "Tính năng chọn tên miền phụ tạm thời chưa mở." };
+      }
+
+      // Step 5: Single active tenant_owner check
+      const ownerRows = tx.prepare(
+        "SELECT DISTINCT user_id FROM store_memberships WHERE LOWER(store_id) = LOWER(?) AND role = 'tenant_owner' AND status = 'active'"
+      ).bind(liveTenant).all().results || [];
+      const ownerIds = new Set(ownerRows.map(r => String(r.user_id)));
+      if (!ownerIds.has(String(liveUser.id))) {
+        return { status: 403, code: "OWNER_REQUIRED", error: "Chỉ chủ cửa hàng đang hoạt động mới có quyền chọn tên miền phụ." };
+      }
+      if (ownerIds.size > 1) {
+        return { status: 409, code: "OWNERSHIP_AMBIGUOUS", error: "Cửa hàng có nhiều hơn một chủ sở hữu đang hoạt động. Vui lòng liên hệ hỗ trợ." };
+      }
+
+      // Step 6: Synchronous expiry check (fail-closed if billing_invoices missing or unreadable)
+      const entRow = tx.prepare("SELECT * FROM tenant_entitlements WHERE tenant_id = ? LIMIT 1").bind(liveTenant).first();
+      const entitlements = formatEntitlementRow(liveTenant, entRow);
+      const invRows = tx.prepare(
+        "SELECT tenant_id, amount_vnd, approved_at, approved_by, duration_months, plan_tier, transfer_code FROM billing_invoices " +
+        "WHERE tenant_id = ? AND status = 'approved' AND duration_months > 0 ORDER BY approved_at, id"
+      ).bind(liveTenant).all().results || [];
+      const billing = evaluateBillingExpiry(invRows, liveTenant, entitlements.planTier, nowMs);
+      if (billing.paidTerm?.status === "expired") {
+        return { status: 403, code: "PLAN_EXPIRED", error: "Gói đã hết thời gian gia hạn. Vui lòng gia hạn để chọn tên miền phụ." };
+      }
+      if (billing.expired) {
+        return { status: 403, code: "TRIAL_EXPIRED", error: "Gói trải nghiệm đã hết hạn. Vui lòng gia hạn để chọn tên miền phụ." };
+      }
+
+      // Step 7: System, protected legacy, reserved, short (<=3), and premium labels
+      if (isSystemSubdomain(label)) {
+        return { status: 409, code: "RESERVED_SUBDOMAIN", error: "Tên miền phụ này thuộc hệ thống." };
+      }
+      if (isProtectedLegacyHost(host)) {
+        return { status: 409, code: "RESERVED_SUBDOMAIN", error: "Tên miền phụ này đang được bảo vệ cho cửa hàng hiện hữu." };
+      }
+      const reservedRow = tx.prepare(
+        "SELECT assigned_tenant_id FROM reserved_subdomains WHERE LOWER(label) = LOWER(?) LIMIT 1"
+      ).bind(label).first();
+      const assignedToCaller = Boolean(
+        reservedRow?.assigned_tenant_id && String(reservedRow.assigned_tenant_id).trim().toLowerCase() === liveTenant
+      );
+      if (!assignedToCaller && (reservedRow || label.length <= 3 || PREMIUM_SUBDOMAIN_LABELS.has(label))) {
+        return { status: 409, code: "RESERVED_SUBDOMAIN", error: "Tên miền phụ này đang được giữ riêng cho hệ thống." };
+      }
+
+      // Step 8: Cross-tenant store_id conflict (27 business tables only; existing site_domains proceeds to Step 9)
+      if (label !== liveTenant) {
+        if (isReservedRegisterStoreId(label)) {
+          return { status: 409, code: "SUBDOMAIN_UNAVAILABLE", error: "Tên miền phụ này không khả dụng." };
+        }
+        const ownedByOther = tx.prepare(
+          `SELECT 1 AS hit WHERE ${OWNED_STORE_ID_ONLY_EXISTS_SQL}`
+        ).bind(...bindOwnedStoreIdOnlyArgs(label)).first();
+        if (ownedByOther) {
+          return { status: 409, code: "SUBDOMAIN_UNAVAILABLE", error: "Tên miền phụ này trùng với mã của một cửa hàng khác." };
+        }
+      }
+
+      // Step 9: site_domains collision
+      const domainTaken = tx.prepare(
+        "SELECT 1 FROM site_domains WHERE LOWER(domain) = LOWER(?) LIMIT 1"
+      ).bind(host).first();
+      if (domainTaken) {
+        return { status: 409, code: "SUBDOMAIN_IN_USE", error: "Tên miền phụ này đã có người sử dụng." };
+      }
+
+      // Step 10: Quota check (union of managed site_domains rows + legacy host, deduplicated)
+      const allowed = computeAllowedShopSubdomains(entitlements);
+      const { used } = countManagedSubdomainsSync(tx, liveTenant);
+      if (used >= allowed) {
+        return { status: 409, code: "SUBDOMAIN_QUOTA", error: "Cửa hàng đã dùng hết số lượng tên miền phụ của gói hiện tại." };
+      }
+
+      // Step 11: Atomic INSERT into site_domains + auth_audit_logs (both MUST report changes === 1)
+      const insertDomain = tx.prepare(
+        "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+        "VALUES (?, ?, ?, ?, 'verified', 'active', 1, ?, ?, ?, ?)"
+      ).bind(host, shopSiteId, liveTenant, MANAGED_SUBDOMAIN_TOKEN, "2099-12-31T23:59:59.000Z", nowIso, nowIso, nowIso).run();
+      if (Number(insertDomain?.meta?.changes ?? insertDomain?.changes ?? 0) !== 1) {
+        throw new Error("SITE_DOMAIN_INSERT_FAILED");
+      }
+
+      const insertAudit = tx.prepare(
+        "INSERT INTO auth_audit_logs (id, user_id, email, store_id, event_type, ip_address, user_agent, meta_json, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      ).bind(
+        crypto.randomUUID(),
+        liveUser.id,
+        liveUser.email,
+        liveTenant,
+        "SUBDOMAIN_CLAIMED",
+        trimMax(ip, 64),
+        trimMax(ua, 200),
+        JSON.stringify({ host, siteId: shopSiteId }),
+        nowIso
+      ).run();
+      if (Number(insertAudit?.meta?.changes ?? insertAudit?.changes ?? 0) !== 1) {
+        throw new Error("AUDIT_LOG_INSERT_FAILED");
+      }
+
+      return { status: 201, body: { ok: true, host, locked: true, created: true } };
+    });
+  } catch {
+    return errorResponse(503, "SUBDOMAIN_CLAIM_UNAVAILABLE", "Không thể hoàn tất đăng ký tên miền phụ lúc này. Vui lòng thử lại sau.");
+  }
+
+  if (txResult.body) {
+    return jsonResponse(txResult.status, txResult.body);
+  }
+  return errorResponse(txResult.status, txResult.code, txResult.error);
+}
+
 export default {
   async fetch(request, env, ctx) {
     void ctx;
@@ -10096,6 +10465,9 @@ export default {
       }
       if (url.pathname === "/api/tenant/payment-settings") {
         return attachApiCsp(url, await handleTenantPaymentSettings(request, env, url));
+      }
+      if (url.pathname === "/api/tenant/shop-subdomain") {
+        return attachApiCsp(url, await handleTenantShopSubdomainApi(request, env, url, hostCtx));
       }
       if (url.pathname.startsWith("/api/tenant/") || url.pathname === "/api/public/catalog" || url.pathname.startsWith("/api/public/b2b-quotes")) {
         return attachApiCsp(url, await handleCommerceCatalogApi(request, env, url, getAuthenticatedSession, expiredPlanWriteError, hostCtx));
