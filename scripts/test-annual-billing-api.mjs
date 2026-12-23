@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(process.argv[2] || process.cwd());
 const worker = (await import(pathToFileURL(join(ROOT, "worker/index.js")))).default;
+const { releaseSwitches } = await import(pathToFileURL(join(ROOT, "worker/shared/release-switches.js")));
 
 const db = new DatabaseSync(":memory:");
 db.exec("PRAGMA foreign_keys = ON;");
@@ -169,16 +170,22 @@ async function createProject(cookie,slug,label) {
 }
 const publish = (cookie,id) => req("/api/re-projects/"+id+"/publish",{method:"POST",cookie});
 db.prepare("INSERT INTO tenant_entitlements (tenant_id,plan_tier,max_premium_projects,updated_at,updated_by) VALUES ('aurasleep-demo','starter',3,datetime('now'),'qa') ON CONFLICT(tenant_id) DO UPDATE SET plan_tier='starter',max_premium_projects=3").run();
+let grantId;
+releaseSwitches.RE_SUBDOMAIN_CHANGES_OPEN = true;
+try {
 const firstId = await createProject(owner,"qa-domain-one","qa-shared");
 const secondId = await createProject(aura,"qa-domain-two","qa-shared");
 const responses = await Promise.all([publish(owner,firstId),publish(aura,secondId)]);
 assert.deepEqual(responses.map(r=>r.status).sort(),[200,409],JSON.stringify(await Promise.all(responses.map(r=>r.clone().text()))));
 await reserve("tea",tenant);
-const grantId = await createProject(owner,"qa-allowed","tea");
+grantId = await createProject(owner,"qa-allowed","tea");
 const deniedId = await createProject(aura,"qa-denied","tea");
 assert.equal((await publish(aura,deniedId)).status,409);
 assert.equal((await publish(owner,grantId)).status,200);
 console.log("PASS competing storefront publications and tenant-specific short-name grant.");
+} finally {
+  releaseSwitches.RE_SUBDOMAIN_CHANGES_OPEN = false;
+}
 db.exec("SAVEPOINT project_status_fixture");
 try {
   db.prepare("DELETE FROM staging_studio_pages WHERE store_id=?").run(tenant);
@@ -209,7 +216,13 @@ for (let i=managedCount();i<4;i++) {
 }
 const candidateA=await createProject(owner,"qa-last-a","qa-last-a");
 const candidateB=await createProject(owner,"qa-last-b","qa-last-b");
-const lastSlot=await Promise.all([publish(owner,candidateA),publish(owner,candidateB)]);
+releaseSwitches.RE_SUBDOMAIN_CHANGES_OPEN = true;
+let lastSlot;
+try {
+  lastSlot=await Promise.all([publish(owner,candidateA),publish(owner,candidateB)]);
+} finally {
+  releaseSwitches.RE_SUBDOMAIN_CHANGES_OPEN = false;
+}
 assert.deepEqual(lastSlot.map(r=>r.status).sort(),[200,409]);
 assert.equal(managedCount(),5);
 const claimCustom = name => req("/api/re-projects/"+grantId+"/domains",{method:"POST",cookie:owner,body:{domain:name}});

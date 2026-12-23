@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { dirname, extname, join, normalize, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSqliteD1Adapter } from './lib/sqlite-adapter.mjs';
 
@@ -159,7 +159,12 @@ const baseEnv = {
   ASSETS: {
     async fetch(req) {
       const u = new URL(req.url);
-      let rel = decodeURIComponent(u.pathname);
+      let rel;
+      try {
+        rel = decodeURIComponent(u.pathname);
+      } catch {
+        return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
       if (rel.startsWith('/saas-ui/')) rel = rel.slice('/saas-ui/'.length);
       else if (rel.startsWith('/')) rel = rel.slice(1);
       if (!rel || rel.endsWith('/')) rel = rel + 'index.html';
@@ -169,16 +174,22 @@ const baseEnv = {
         if (existsSync(resolve(SAAS_ROOT, rel + 'l'))) rel = rel + 'l';
       }
       const target = resolve(SAAS_ROOT, normalize(rel));
-      if (!target.startsWith(SAAS_ROOT) || !existsSync(target) || statSync(target).isDirectory()) {
+      const saasPrefix = SAAS_ROOT.endsWith(sep) ? SAAS_ROOT : SAAS_ROOT + sep;
+      if (!target.startsWith(saasPrefix) || !existsSync(target) || statSync(target).isDirectory()) {
         return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       }
+      const resolvedRel = relative(SAAS_ROOT, target).split(sep).join('/');
       const data = readFileSync(target);
       const ext = extname(target).toLowerCase();
       const ct = MIME[ext] || 'application/octet-stream';
       const cacheControl = IMMUTABLE_EXTS.has(ext) ? 'public, max-age=3600' : 'no-cache';
       return new Response(req.method === 'HEAD' ? null : data, {
         status: 200,
-        headers: { 'Content-Type': ct, 'Cache-Control': cacheControl },
+        headers: {
+          'Content-Type': ct,
+          'Cache-Control': cacheControl,
+          'X-BestSell-Resolved-Asset': resolvedRel,
+        },
       });
     },
   },

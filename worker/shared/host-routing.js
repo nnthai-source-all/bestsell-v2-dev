@@ -44,11 +44,30 @@ export function isSupportedShopStoreId(storeId) {
 export const ALLOWED_SYSTEM_SUBDOMAINS = new Set(["www1", "staging"]);
 
 const SINGLE_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const SDVICO_IMAGE_RE = /^\/saas-ui\/demos\/sdvico\/images\/[a-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/i;
-const STUDIO_DEMO_IMAGE_RE = /^\/saas-ui\/demos\/[a-z0-9-]+\/images\/[a-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/i;
+const SDVICO_IMAGE_RE = /^\/saas-ui\/demos\/sdvico\/images\/[a-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/;
+const STUDIO_DEMO_IMAGE_RE = /^\/saas-ui\/demos\/[a-z0-9-]+\/images\/[a-z0-9._-]+\.(?:png|jpe?g|webp|svg)$/;
 const RESERVED_SINGLE_SLUGS = new Set(
   "admin api assets auth bds builder commerce docs favicon js mocvi orders pricing prototype quote saas-ui sites templates v2".split(" ")
 );
+
+export const TENANT_CSS_ALLOWED_EXTS = new Set([".css"]);
+export const TENANT_ASSET_ALLOWED_EXTS = new Set([
+  ".css",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".svg",
+  ".ico",
+  ".woff2",
+  ".woff",
+  ".ttf",
+]);
+export const TENANT_ALLOWED_EXACT_ASSETS = new Set([
+  "assets/docs/bestsell-brochure-sample.pdf",
+]);
+const VALID_STATIC_TARGET_KINDS = new Set(["shop", "re_project", "studio", "builder_site"]);
+const SAFE_TENANT_REL_PATH_RE = /^[a-z0-9._/-]+$/;
 
 const SHOP_ALLOWED_SCRIPTS = new Set([
   "/saas-ui/js/shop-page.js",
@@ -274,6 +293,16 @@ export async function classifyRequestHost(request, env, url, deps) {
 }
 
 /**
+ * Whether static file responses on this host are governed by the final-path
+ * allowlist and require a trusted resolved asset path from env.ASSETS.
+ * Scoped strictly to `tenant_host` (*.bestsell.vn); `custom_domain` retains
+ * exact `main` behavior (deferred to topic `20261222-custom-domain-auto`, see 138).
+ */
+export function isPolicyScopedStaticHost(hostCtx) {
+  return hostCtx?.kind === "tenant_host";
+}
+
+/**
  * Build an atomic SQLite assertion statement to include INSIDE db.batch([...])
  * for every tenant-host write (orders, b2b-quotes, leads, bookings).
  *
@@ -449,33 +478,100 @@ export function verifyExpectedStoreId(request, body, hostCtx) {
 }
 
 /**
+ * Canonicalize a request pathname to its final `saas-ui/`-relative static path
+ * for tenant-host static policy checks. Rejects malformed encoding, double encoding,
+ * path traversal (`..`/`.`), double slashes (`//`), backslashes, null bytes,
+ * and trailing slashes/dots.
+ */
+export function canonicalizeTenantStaticRelPath(rawPathname) {
+  if (typeof rawPathname !== "string" || !rawPathname) return null;
+  if (rawPathname.includes("//") || rawPathname.includes("\\") || rawPathname.includes("\0")) return null;
+  if (/%(?:2f|5c|2e|00)/i.test(rawPathname)) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPathname);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("//") || decoded.includes("\\") || decoded.includes("\0") || decoded.includes("%")) {
+    return null;
+  }
+  if (decoded.endsWith("/") || decoded.endsWith(".")) return null;
+  let rel;
+  if (decoded.startsWith("/saas-ui/")) {
+    rel = decoded.slice("/saas-ui/".length);
+  } else if (decoded.startsWith("/assets/")) {
+    rel = decoded.slice(1);
+  } else {
+    return null;
+  }
+  if (!rel || !SAFE_TENANT_REL_PATH_RE.test(rel)) return null;
+  const parts = rel.split("/");
+  for (const seg of parts) {
+    if (!seg || seg === "." || seg === ".." || seg.endsWith(".")) return null;
+  }
+  return rel;
+}
+
+/**
+ * Target-scoped static asset allowlist evaluated on the FINAL normalized
+ * `saas-ui/`-relative path (never raw user input). Enforces strict directory +
+ * lowercase extension allowlists; never permits admin HTML or unlisted scripts.
+ */
+export function isAllowedTenantFinalStaticPath(relPath, hostCtx, options = {}) {
+  if (typeof relPath !== "string" || !relPath) return false;
+  if (relPath !== relPath.toLowerCase()) return false;
+  if (relPath.startsWith("/") || relPath.endsWith("/") || relPath.endsWith(".") || relPath.includes("//")) return false;
+  if (!SAFE_TENANT_REL_PATH_RE.test(relPath)) return false;
+  const parts = relPath.split("/");
+  for (const seg of parts) {
+    if (!seg || seg === "." || seg === ".." || seg.endsWith(".")) return false;
+  }
+  const base = parts[parts.length - 1];
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0) return false;
+  const ext = base.slice(dotIdx);
+
+  const target = hostCtx?.targetKind;
+  if (!VALID_STATIC_TARGET_KINDS.has(target)) return false;
+  if (options.allowShopHtml === true && target === "shop" && relPath === "shop.html") {
+    return true;
+  }
+  if (TENANT_ALLOWED_EXACT_ASSETS.has(relPath)) {
+    return true;
+  }
+  if (relPath.startsWith("css/")) {
+    return TENANT_CSS_ALLOWED_EXTS.has(ext);
+  }
+  if (relPath.startsWith("assets/")) {
+    return TENANT_ASSET_ALLOWED_EXTS.has(ext);
+  }
+  const fullPath = "/saas-ui/" + relPath;
+  if (target === "shop") {
+    if (SHOP_ALLOWED_SCRIPTS.has(fullPath)) return true;
+    if (SDVICO_IMAGE_RE.test(fullPath)) return true;
+    return false;
+  }
+  if (target === "re_project") {
+    return RE_ALLOWED_SCRIPTS.has(fullPath);
+  }
+  if (target === "studio" || target === "builder_site") {
+    if (STUDIO_ALLOWED_SCRIPTS.has(fullPath)) return true;
+    if (STUDIO_DEMO_IMAGE_RE.test(fullPath)) return true;
+    return false;
+  }
+  return false;
+}
+
+/**
  * Target-scoped static asset allowlist on tenant hosts (no HTML, no admin scripts).
  * Dispatched directly to static serving BEFORE handleRealEstateSite (fixes P0.1 & P1.4 & P2).
  */
 export function isAllowedTenantStaticAsset(pathname, hostCtx) {
   if (pathname === "/favicon.ico" || pathname === "/robots.txt") return true;
-  if (
-    pathname.startsWith("/saas-ui/css/") ||
-    pathname.startsWith("/saas-ui/assets/") ||
-    pathname.startsWith("/assets/")
-  ) {
-    return !pathname.toLowerCase().endsWith(".html");
-  }
-  const target = hostCtx?.targetKind;
-  if (target === "shop") {
-    if (SHOP_ALLOWED_SCRIPTS.has(pathname)) return true;
-    if (SDVICO_IMAGE_RE.test(pathname)) return true;
-    return false;
-  }
-  if (target === "re_project") {
-    return RE_ALLOWED_SCRIPTS.has(pathname);
-  }
-  if (target === "studio" || target === "builder_site") {
-    if (STUDIO_ALLOWED_SCRIPTS.has(pathname)) return true;
-    if (STUDIO_DEMO_IMAGE_RE.test(pathname)) return true;
-    return false;
-  }
-  return false;
+  const rel = canonicalizeTenantStaticRelPath(pathname);
+  if (!rel) return false;
+  return isAllowedTenantFinalStaticPath(rel, hostCtx, { allowShopHtml: false });
 }
 
 /**
