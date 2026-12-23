@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -274,36 +274,63 @@ console.log('PASS Section 2: allowed shop assets + /favicon.ico return 200 (GET 
   assert.equal(debtRes.status, 200, 'Known debt (see 138): verified custom domain retains main behavior for /saas-ui/tenant-admin.html');
   assert.equal(debtRes.headers.get('X-BestSell-Resolved-Asset'), null);
 
-  // Materialize main worker into a temp directory for exact equivalence testing
-  const tmpMainDir = mkdtempSync(join(tmpdir(), 'bestsell-main-worker-'));
+  // Seed dedicated verified custom domain with non-prefix site_id + published home for P2.3 re_projects error test
+  db.prepare(
+    `INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at)
+     VALUES ('unknown-home-tenant', 'home', 'published', '[]', ?)`
+  ).run(now);
+  db.prepare(
+    `INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
+     VALUES ('unknown-home.example.com', 'unknown-home-site', 'unknown-home-tenant', 'tok-unk-home', 'verified', 'active', 1, '2099-12-31T23:59:59.000Z', ?, ?, ?)`
+  ).run(now, now, now);
+
+  // Bản production trước khi có chính sách tệp tĩnh; xem 138, 141
+  const CUSTOM_DOMAIN_BASELINE_REF = '0f83609b4d4a501c1ee953707fa1b226922ed6f9';
   try {
-    const mainWorkerFiles = execSync('git ls-tree -r --name-only main worker/', { cwd: ROOT, encoding: 'utf8' })
+    execFileSync('git', ['cat-file', '-e', `${CUSTOM_DOMAIN_BASELINE_REF}^{commit}`], { cwd: ROOT, stdio: 'ignore' });
+  } catch {
+    throw new Error(
+      `Missing baseline commit ${CUSTOM_DOMAIN_BASELINE_REF} in local git history (shallow clone?); cannot verify custom_domain equivalence.`
+    );
+  }
+
+  // Materialize baseline worker into a temp directory for exact equivalence testing
+  const tmpMainDir = mkdtempSync(join(tmpdir(), 'bestsell-baseline-worker-'));
+  try {
+    const mainWorkerFiles = execFileSync('git', ['ls-tree', '-r', '--name-only', CUSTOM_DOMAIN_BASELINE_REF, 'worker/'], { cwd: ROOT, encoding: 'utf8' })
       .trim()
       .split(/\r?\n/)
       .filter(Boolean);
+    assert.ok(mainWorkerFiles.length > 0, `No worker/ files found at baseline ${CUSTOM_DOMAIN_BASELINE_REF}`);
     for (const f of mainWorkerFiles) {
       const dest = join(tmpMainDir, f);
       mkdirSync(dirname(dest), { recursive: true });
-      const content = execSync(`git show main:${f}`, { cwd: ROOT });
+      const content = execFileSync('git', ['show', `${CUSTOM_DOMAIN_BASELINE_REF}:${f}`], { cwd: ROOT });
       writeFileSync(dest, content);
     }
     const mainWorker = (await import(pathToFileURL(join(tmpMainDir, 'worker/index.js')))).default;
 
     const makeCountingEnv = ({ failReProjects = false } = {}) => {
-      const counter = { queries: 0 };
+      const counter = { queries: 0, directReQueries: 0 };
       const wrapStmt = (stmt, sql) => {
-        const isDirectRe = failReProjects && /\bFROM\s+re_projects\b/i.test(sql) && !/\bJOIN\b/i.test(sql);
+        const isDirectRe = /\bFROM\s+re_projects\b/i.test(sql) && !/\bJOIN\b/i.test(sql);
         const runFail = async () => {
           counter.queries++;
+          counter.directReQueries++;
           throw new Error('SIMULATED_RE_PROJECTS_ERR');
+        };
+        const runOk = (fn) => async () => {
+          counter.queries++;
+          if (isDirectRe) counter.directReQueries++;
+          return fn();
         };
         return {
           bind(...args) {
             return wrapStmt(stmt.bind(...args), sql);
           },
-          first: isDirectRe ? runFail : async () => { counter.queries++; return stmt.first(); },
-          all: isDirectRe ? runFail : async () => { counter.queries++; return stmt.all(); },
-          run: isDirectRe ? runFail : async () => { counter.queries++; return stmt.run(); },
+          first: failReProjects && isDirectRe ? runFail : runOk(() => stmt.first()),
+          all: failReProjects && isDirectRe ? runFail : runOk(() => stmt.all()),
+          run: failReProjects && isDirectRe ? runFail : runOk(() => stmt.run()),
         };
       };
       const wrappedDb = {
@@ -376,15 +403,21 @@ console.log('PASS Section 2: allowed shop assets + /favicon.ico return 200 (GET 
       }
     }
 
-    // Error case: direct re_projects query throws on verified custom domain with home
+    // Error case (P2.3 of 141): direct re_projects query throws on verified custom domain WITH published home
     for (const path of ['/', '/api/health', '/api/auth/me']) {
       for (const method of ['GET', 'HEAD']) {
         const m = makeCountingEnv({ failReProjects: true });
         const b = makeCountingEnv({ failReProjects: true });
-        const mainRes = await reqHost('unknown-custom.example.com', path, method, m.env, mainWorker);
-        const branchRes = await reqHost('unknown-custom.example.com', path, method, b.env, worker);
+        const mainRes = await reqHost('unknown-home.example.com', path, method, m.env, mainWorker);
+        const branchRes = await reqHost('unknown-home.example.com', path, method, b.env, worker);
         const mainHash = await hashRespBody(mainRes, path);
         const branchHash = await hashRespBody(branchRes, path);
+        if (path === '/' && method === 'GET') {
+          assert.equal(mainRes.status, 200, 'Baseline GET / on custom domain with home must be 200');
+          assert.equal(branchRes.status, 200, 'Current GET / on custom domain with home must be 200');
+        }
+        assert.equal(m.counter.directReQueries, 0, `Baseline direct re_projects query count must be 0 for ${method} ${path}`);
+        assert.equal(b.counter.directReQueries, 0, `Current direct re_projects query count must be 0 for ${method} ${path}`);
         assert.equal(branchRes.status, mainRes.status, `Error-case status mismatch ${method} ${path}`);
         assert.equal(branchRes.headers.get('location'), mainRes.headers.get('location'));
         assert.equal(branchHash, mainHash, `Error-case SHA mismatch ${method} ${path}`);
@@ -392,7 +425,7 @@ console.log('PASS Section 2: allowed shop assets + /favicon.ico return 200 (GET 
         totalCells++;
       }
     }
-    console.log(`PASS Section 4: custom_domain equivalence vs main (${totalCells}/${totalCells} cells exact match: status, Location, SHA-256, DB query count) + known debt recorded`);
+    console.log(`PASS Section 4: custom_domain equivalence vs baseline ${CUSTOM_DOMAIN_BASELINE_REF.slice(0, 7)} (${totalCells}/${totalCells} cells exact match: status, Location, SHA-256, DB query count, 0 direct re_projects queries) + known debt recorded`);
   } finally {
     rmSync(tmpMainDir, { recursive: true, force: true });
   }
