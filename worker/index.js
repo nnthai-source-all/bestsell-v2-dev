@@ -1,5 +1,6 @@
 import { monthlyGrantStatements, paidTermStatus } from "./shared/billing-reconciliation.js";
 import {
+  LEGACY_COMPAT_SHOP_HOSTS,
   buildHostMappingGuardStatement,
   classifyRequestHost,
   checkTenantHostRoutePolicy,
@@ -953,6 +954,76 @@ async function ensureEnvAccountSyncedToDb(db, account) {
     return await db.prepare("SELECT * FROM users WHERE id = ? OR email = ?").bind(account.id, account.email.toLowerCase()).first();
   } catch {
     return null;
+  }
+}
+
+const RESERVED_REGISTER_STORE_IDS = new Set([
+  ...Object.values(LEGACY_COMPAT_SHOP_HOSTS).map((s) => String(s || "").trim().toLowerCase()),
+  ...ACCOUNT_DEFS.map((a) => String(a.storeId || "").trim().toLowerCase()),
+].filter(Boolean));
+
+function isReservedRegisterStoreId(storeId) {
+  const normalized = String(storeId || "").trim().toLowerCase();
+  return !normalized || RESERVED_REGISTER_STORE_IDS.has(normalized);
+}
+
+function isStoreSlugClaimGuardError(err) {
+  const msg = String(err?.message || err || "");
+  return msg.includes("NOT NULL constraint failed: store_memberships.");
+}
+
+function isEmailUniqueConstraintError(err) {
+  const msg = String(err?.message || err || "");
+  return msg.includes("UNIQUE constraint failed: users.email");
+}
+
+async function createSelfServeUserAndOwnerStoreAtomic(db, params) {
+  const {
+    userId,
+    email,
+    alias,
+    phone,
+    storeName,
+    passwordHash,
+    emailVerifiedAt,
+    status,
+    storeId,
+    invitedBy,
+    now,
+  } = params;
+  if (typeof db.batch !== "function") {
+    return { ok: false, status: 503, code: "TRANSACTIONAL_WRITE_UNAVAILABLE", error: "Cơ sở dữ liệu không hỗ trợ giao dịch ghi nguyên tử." };
+  }
+  const normalizedStoreId = String(storeId || "").trim().toLowerCase();
+  if (isReservedRegisterStoreId(normalizedStoreId)) {
+    return { ok: false, status: 409, code: "STORE_SLUG_TAKEN", error: "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác." };
+  }
+  const guardStmt = db.prepare(
+    "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
+    "SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL " +
+    "WHERE EXISTS (SELECT 1 FROM store_memberships WHERE LOWER(store_id) = LOWER(?))"
+  ).bind(normalizedStoreId);
+  const insertUserStmt = db.prepare(
+    "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
+    "VALUES (?, ?, ?, ?, ?, ?, 'user', ?, 0, ?, ?, ?)"
+  ).bind(userId, email, alias, phone, storeName, passwordHash, emailVerifiedAt, status, now, now);
+  const insertMemStmt = db.prepare(
+    "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
+    "SELECT ?, ?, ?, ?, 'tenant_owner', 'active', ?, ? " +
+    "WHERE NOT EXISTS (SELECT 1 FROM store_memberships WHERE LOWER(store_id) = LOWER(?))"
+  ).bind(crypto.randomUUID(), userId, normalizedStoreId, storeName, invitedBy, now, normalizedStoreId);
+
+  try {
+    await db.batch([guardStmt, insertUserStmt, insertMemStmt]);
+    return { ok: true, storeId: normalizedStoreId };
+  } catch (err) {
+    if (isStoreSlugClaimGuardError(err)) {
+      return { ok: false, status: 409, code: "STORE_SLUG_TAKEN", error: "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác." };
+    }
+    if (isEmailUniqueConstraintError(err)) {
+      return { ok: false, status: 409, code: "EMAIL_ALREADY_REGISTERED", error: "Email này đã được đăng ký. Vui lòng đăng nhập hoặc dùng chức năng Quên mật khẩu." };
+    }
+    throw err;
   }
 }
 
@@ -2499,15 +2570,31 @@ async function handleAuthV2Routes(request, env, url) {
       }
     } else {
       const userId = "usr-" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
-      const storeId = "store-" + userId.slice(4, 12);
       const storeName = googleAlias ? `Cửa hàng ${googleAlias}` : "Cửa hàng BestSell";
-      await db.prepare(
-        "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
-        "VALUES (?, ?, ?, '', ?, 'google_oauth_only', 'user', ?, 0, 'active', ?, ?)"
-      ).bind(userId, email, googleAlias, storeName, nowIso, nowIso, nowIso).run();
-      await db.prepare(
-        "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES (?, ?, ?, ?, 'tenant_owner', 'active', 'google_oauth', ?)"
-      ).bind(crypto.randomUUID(), userId, storeId, storeName, nowIso).run();
+      let created = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const candidateStoreId = attempt === 0
+          ? "store-" + userId.slice(4, 12)
+          : "store-" + crypto.randomUUID().replaceAll("-", "").slice(0, 8);
+        created = await createSelfServeUserAndOwnerStoreAtomic(db, {
+          userId,
+          email,
+          alias: googleAlias,
+          phone: "",
+          storeName,
+          passwordHash: "google_oauth_only",
+          emailVerifiedAt: nowIso,
+          status: "active",
+          storeId: candidateStoreId,
+          invitedBy: "google_oauth",
+          now: nowIso,
+        });
+        if (created.ok || created.code !== "STORE_SLUG_TAKEN") break;
+      }
+      if (!created?.ok) {
+        return failRedirect(created?.code === "STORE_SLUG_TAKEN" ? "store_slug_taken" : "register_failed");
+      }
+      const storeId = created.storeId;
       await logAuthEvent(db, { userId, email, storeId, eventType: "REGISTER_GOOGLE", ip, ua, meta: { storeName } });
       dbUser = await db.prepare("SELECT * FROM users WHERE id = ? LIMIT 1").bind(userId).first();
     }
@@ -2568,18 +2655,50 @@ async function handleAuthV2Routes(request, env, url) {
     }
 
     const userId = "usr-" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
-    const storeId = (rawSlug && rawSlug.length >= 3 && !RESERVED_RE_SLUGS.has(rawSlug) ? rawSlug : "store-" + userId.slice(4, 12));
+    const hasExplicitSlug = Boolean(rawSlug && rawSlug.length >= 3 && !RESERVED_RE_SLUGS.has(rawSlug));
+    if (rawSlug && isReservedRegisterStoreId(rawSlug)) {
+      return errorResponse(409, "STORE_SLUG_TAKEN", "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác.");
+    }
+    if (hasExplicitSlug) {
+      const slugTaken = await db.prepare(
+        "SELECT 1 FROM store_memberships WHERE LOWER(store_id) = LOWER(?) LIMIT 1"
+      ).bind(rawSlug).first();
+      if (slugTaken) {
+        return errorResponse(409, "STORE_SLUG_TAKEN", "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác.");
+      }
+    }
+
     const passwordHash = await hashPasswordPbkdf2(pwdCheck.value);
     const now = new Date().toISOString();
-
-    await db.prepare(
-      "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, 'user', NULL, 0, 'pending_verification', ?, ?)"
-    ).bind(userId, email, alias, phone, storeName, passwordHash, now, now).run();
-
-    await db.prepare(
-      "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES (?, ?, ?, ?, 'tenant_owner', 'active', 'self_register', ?)"
-    ).bind(crypto.randomUUID(), userId, storeId, storeName, now).run();
+    let created = null;
+    const maxAttempts = hasExplicitSlug ? 1 : 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const candidateStoreId = hasExplicitSlug
+        ? rawSlug
+        : (attempt === 0 ? "store-" + userId.slice(4, 12) : "store-" + crypto.randomUUID().replaceAll("-", "").slice(0, 8));
+      created = await createSelfServeUserAndOwnerStoreAtomic(db, {
+        userId,
+        email,
+        alias,
+        phone,
+        storeName,
+        passwordHash,
+        emailVerifiedAt: null,
+        status: "pending_verification",
+        storeId: candidateStoreId,
+        invitedBy: "self_register",
+        now,
+      });
+      if (created.ok || created.code !== "STORE_SLUG_TAKEN") break;
+    }
+    if (!created?.ok) {
+      return errorResponse(
+        created?.status || 409,
+        created?.code || "STORE_SLUG_TAKEN",
+        created?.error || "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác."
+      );
+    }
+    const storeId = created.storeId;
 
     const { rawToken, expiresAt } = await issueAuthToken(db, {
       purpose: "verify_email",

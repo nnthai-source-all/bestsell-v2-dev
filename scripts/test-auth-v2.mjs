@@ -2832,4 +2832,184 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
   assert.equal(db.prepare("SELECT COUNT(*) AS c FROM deals WHERE tenant_id = 'aurasleep-demo'").get().c, dealCntBurst + 5);
 }
 
+// =========================================================================
+// REGISTER-STORE-CLAIM-GUARD: Prevent self-serve registration from hijacking
+// existing / legacy / sample store_ids, with atomic db.batch rollback
+// =========================================================================
+{
+  const regIp = (n) => `198.51.100.${n}`;
+  const strongPwd = "GuardPass!2026";
+  const countUsers = () => db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
+  const countMems = () => db.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c;
+  const countOutbox = (toEmail) => db.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox WHERE to_email = ?").get(toEmail).c;
+
+  // 1. Fresh storeSlug registration succeeds (201)
+  const rFresh = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(10),
+    body: {
+      email: "owner1.guard@example.com",
+      password: strongPwd,
+      alias: "Owner One",
+      storeName: "Guard Fresh Shop",
+      storeSlug: "guard-fresh-shop",
+    },
+  });
+  assert.equal(rFresh.status, 201, "Fresh storeSlug registration must return 201");
+  const dFresh = await rFresh.json();
+  assert.equal(dFresh.storeId, "guard-fresh-shop");
+  assert.equal(countOutbox("owner1.guard@example.com"), 1);
+
+  // 2. Duplicate exact storeSlug -> 409 STORE_SLUG_TAKEN, 0 new users, 0 new memberships, 0 email
+  const uBeforeDup = countUsers();
+  const mBeforeDup = countMems();
+  const rDup = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(11),
+    body: {
+      email: "attacker1.guard@example.com",
+      password: strongPwd,
+      alias: "Attacker One",
+      storeName: "Hijack Shop",
+      storeSlug: "guard-fresh-shop",
+    },
+  });
+  assert.equal(rDup.status, 409, "Duplicate storeSlug must return 409");
+  assert.equal((await rDup.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeDup, "Rejected duplicate storeSlug must not leave orphan user");
+  assert.equal(countMems(), mBeforeDup, "Rejected duplicate storeSlug must not insert membership");
+  assert.equal(countOutbox("attacker1.guard@example.com"), 0, "Rejected duplicate must not send verification email");
+
+  // 3. Case-variant storeSlug -> 409 STORE_SLUG_TAKEN, 0 new users/memberships
+  const rCase = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(12),
+    body: {
+      email: "attacker2.guard@example.com",
+      password: strongPwd,
+      alias: "Attacker Two",
+      storeName: "Hijack Case",
+      storeSlug: "Guard-Fresh-Shop",
+    },
+  });
+  assert.equal(rCase.status, 409, "Case-variant storeSlug must return 409");
+  assert.equal((await rCase.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeDup);
+  assert.equal(countMems(), mBeforeDup);
+
+  // 4. Existing store_id with ANY role/status (e.g. revoked sales_agent) -> 409 STORE_SLUG_TAKEN
+  db.prepare(
+    "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
+    "VALUES ('mem-revoked-guard', 'usr-revoked-guard', 'Taken-Revoked-Shop', 'Revoked Shop', 'sales_agent', 'revoked', 'seed', '2026-12-23T00:00:00Z')"
+  ).run();
+  const uBeforeRev = countUsers();
+  const mBeforeRev = countMems();
+  const rRev = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(13),
+    body: {
+      email: "attacker3.guard@example.com",
+      password: strongPwd,
+      alias: "Attacker Three",
+      storeName: "Claim Revoked",
+      storeSlug: "taken-revoked-shop",
+    },
+  });
+  assert.equal(rRev.status, 409, "storeSlug matching revoked/non-owner membership must return 409");
+  assert.equal((await rRev.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeRev);
+  assert.equal(countMems(), mBeforeRev);
+
+  // 5. Legacy compat & ACCOUNT_DEFS reserved storeIds -> 409 STORE_SLUG_TAKEN (never silent fallback)
+  for (const [idx, reservedSlug] of ["shophongto", "ShopHongTo", "thao-rita", "mocvi-farm", "aurasleep-demo", "bestsell-platform"].entries()) {
+    const uPre = countUsers();
+    const mPre = countMems();
+    const rRes = await req("/api/auth/register", {
+      method: "POST",
+      ip: regIp(20 + idx),
+      body: {
+        email: `attacker.res.${idx}@example.com`,
+        password: strongPwd,
+        alias: "Attacker Reserved",
+        storeName: "Hijack Reserved",
+        storeSlug: reservedSlug,
+      },
+    });
+    assert.equal(rRes.status, 409, `Reserved/legacy storeSlug '${reservedSlug}' must return 409`);
+    assert.equal((await rRes.json()).code, "STORE_SLUG_TAKEN");
+    assert.equal(countUsers(), uPre);
+    assert.equal(countMems(), mPre);
+  }
+
+  // 6a. Concurrent race (Promise.all) for same new storeSlug -> exactly one 201 and one 409, 1 user & 1 membership
+  const uBeforeConc = countUsers();
+  const mBeforeConc = countMems();
+  const [c1, c2] = await Promise.all([
+    req("/api/auth/register", {
+      method: "POST",
+      ip: regIp(30),
+      body: { email: "race1.guard@example.com", password: strongPwd, alias: "Race 1", storeName: "Race Shop", storeSlug: "concurrent-race-shop" },
+    }),
+    req("/api/auth/register", {
+      method: "POST",
+      ip: regIp(31),
+      body: { email: "race2.guard@example.com", password: strongPwd, alias: "Race 2", storeName: "Race Shop", storeSlug: "concurrent-race-shop" },
+    }),
+  ]);
+  const concStatuses = [c1.status, c2.status].sort((a, b) => a - b);
+  assert.deepEqual(concStatuses, [201, 409], "Concurrent register for same storeSlug must yield exactly one 201 and one 409");
+  assert.equal(countUsers(), uBeforeConc + 1, "Concurrent register must create exactly 1 user");
+  assert.equal(countMems(), mBeforeConc + 1, "Concurrent register must create exactly 1 membership");
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM store_memberships WHERE LOWER(store_id) = 'concurrent-race-shop'").get().c, 1);
+
+  // 6b. Pre-batch TOCTOU race simulation: competing row inserted AFTER pre-check, right BEFORE db.batch -> atomic rollback (0 orphan users, 409)
+  db.prepare(
+    "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
+    "VALUES ('usr-toctou-winner', 'toctou.winner@example.com', 'Winner', '', 'Winner Shop', 'x', 'user', NULL, 0, 'pending_verification', '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z')"
+  ).run();
+  const uBeforeRace = countUsers();
+  const mBeforeRace = countMems();
+  let injectedRace = false;
+  const raceDb = {
+    prepare: (...args) => env.DB.prepare(...args),
+    async batch(stmts) {
+      if (!injectedRace && stmts.length === 3) {
+        injectedRace = true;
+        db.prepare(
+          "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
+          "VALUES ('mem-toctou-winner', 'usr-toctou-winner', 'toctou-race-shop', 'Winner Shop', 'tenant_owner', 'active', 'self_register', '2026-12-23T00:00:00Z')"
+        ).run();
+      }
+      return await env.DB.batch(stmts);
+    },
+  };
+  const rToctou = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(32),
+    body: {
+      email: "toctou.loser@example.com",
+      password: strongPwd,
+      alias: "Loser",
+      storeName: "Loser Shop",
+      storeSlug: "toctou-race-shop",
+    },
+    envOverride: { DB: raceDb },
+  });
+  assert.equal(rToctou.status, 409, "TOCTOU pre-batch race must roll back and return 409");
+  assert.equal((await rToctou.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeRace, "TOCTOU race rollback must leave 0 orphan users");
+  assert.equal(countMems(), mBeforeRace + 1, "TOCTOU race must contain only the winner membership");
+  assert.equal(countOutbox("toctou.loser@example.com"), 0, "TOCTOU loser must not receive verification email");
+
+  // 7. Auto-generated store-<8> (no storeSlug supplied) -> 201
+  const rAuto = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(33),
+    body: { email: "autogen.guard@example.com", password: strongPwd, alias: "Auto Owner", storeName: "Auto Shop" },
+  });
+  assert.equal(rAuto.status, 201, "Auto-generated storeSlug registration must return 201");
+  const dAuto = await rAuto.json();
+  assert.match(dAuto.storeId, /^store-[a-f0-9]{8}$/);
+}
+
 console.log("PASS: ALL BESTSELL V2 P0 + P0.2 + P1 + P2 + GROWTH PACK + AUDIT V1 + AUD-002/002B + AUD-003 + AUD-001/001B + AUD-004A + GATE + AUD-004B TESTS PASSED");
