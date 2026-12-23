@@ -870,4 +870,80 @@ db.prepare(
   isoDbB.close();
 }
 
+// =========================================================================
+// 12. Builder-site target (`site-<tenant>` in staging_studio_pages, no re_projects)
+//     & fail-closed unassigned custom_domain (example.com -> 404 / DB error -> 503)
+// =========================================================================
+{
+  const bDb = new DatabaseSync(':memory:');
+  for (const { tag } of journal.entries) {
+    bDb.exec(readFileSync(join(drizzleDir, `${tag}.sql`), 'utf8'));
+  }
+  const bEnv = { DB: createSqliteD1Adapter(bDb), ASSETS: mockAssets, CSP_MODE: 'enforce' };
+  const sampleBlocks = JSON.stringify([
+    { type: 'hero', heading: 'Izumi City Builder Site', subtitle: 'Published studio page', bg: '#0f172a', pad: '48px' },
+  ]);
+
+  // 12A. Production-shaped data: site_id = 'site-<tenant>', NO re_projects row, published staging_studio_pages
+  bDb.prepare(
+    "INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at) VALUES (?, 'home', 'published', ?, ?)"
+  ).run('store-9a0850b7', sampleBlocks, now);
+  bDb.prepare(
+    "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+    "VALUES ('izumi-builder.bestsell.vn', 'site-store-9a0850b7', 'store-9a0850b7', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-01-01T00:00:00.000Z', ?, ?, ?)"
+  ).run(now, now, now);
+
+  // Exact body parity with /sites/store-9a0850b7/home (same handlePublishedStudioPage as 0c6ac78)
+  const rMainStudio = await worker.fetch(new Request('https://bestsell.vn/sites/store-9a0850b7/home'), bEnv);
+  assert.equal(rMainStudio.status, 200);
+  const mainStudioHtml = await rMainStudio.text();
+
+  const rBuilderRoot = await worker.fetch(new Request('https://izumi-builder.bestsell.vn/'), bEnv);
+  assert.equal(rBuilderRoot.status, 200, 'site-<tenant> with published studio page must return 200 on /');
+  const builderHtml = await rBuilderRoot.text();
+  assert.equal(builderHtml, mainStudioHtml, 'builder_site / body must match handlePublishedStudioPage output');
+  assert.ok(builderHtml.includes('Izumi City Builder Site'));
+  assert.ok(builderHtml.includes('/saas-ui/js/published-site.js'));
+
+  // Allowed runtime script for published studio page
+  const rPubJs = await worker.fetch(new Request('https://izumi-builder.bestsell.vn/saas-ui/js/published-site.js'), bEnv);
+  assert.equal(rPubJs.status, 200);
+
+  // Blocked paths & cross-shop query on builder_site host
+  assert.equal((await worker.fetch(new Request('https://izumi-builder.bestsell.vn/saas-ui/auth.html'), bEnv)).status, 404);
+  assert.equal((await worker.fetch(new Request('https://izumi-builder.bestsell.vn/api/auth/me'), bEnv)).status, 404);
+  assert.equal((await worker.fetch(new Request('https://izumi-builder.bestsell.vn/?shop=shophongto'), bEnv)).status, 404);
+
+  // 12B. Unpublished studio site (draft only) -> 404; garbage site_id -> 404
+  bDb.prepare(
+    "INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at) VALUES (?, 'home', 'draft', ?, ?)"
+  ).run('store-draftonly', sampleBlocks, now);
+  bDb.prepare(
+    "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+    "VALUES ('draft-builder.bestsell.vn', 'site-store-draftonly', 'store-draftonly', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-01-01T00:00:00.000Z', ?, ?, ?)"
+  ).run(now, now, now);
+  assert.equal((await worker.fetch(new Request('https://draft-builder.bestsell.vn/'), bEnv)).status, 404);
+
+  bDb.prepare(
+    "INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at) " +
+    "VALUES ('garbage-site.bestsell.vn', 'garbage-xyz-999', 'store-9a0850b7', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-01-01T00:00:00.000Z', ?, ?, ?)"
+  ).run(now, now, now);
+  assert.equal((await worker.fetch(new Request('https://garbage-site.bestsell.vn/'), bEnv)).status, 404);
+
+  // 12C. Unregistered custom_domain (example.com) -> 404 before router; DB error -> 503
+  for (const p of ['/', '/saas-ui/index.html', '/api/health', '/api/public/catalog']) {
+    const rEx = await worker.fetch(new Request(`https://example.com${p}`), bEnv);
+    assert.equal(rEx.status, 404, `example.com ${p} must return 404`);
+  }
+  const brokenDbEnv = {
+    DB: { prepare() { throw new Error('simulated DB failure'); } },
+    ASSETS: mockAssets,
+    CSP_MODE: 'enforce',
+  };
+  const rExDbErr = await worker.fetch(new Request('https://example.com/'), brokenDbEnv);
+  assert.equal(rExDbErr.status, 503, 'example.com with DB error must fail closed with 503');
+
+  bDb.close();
+}
+
 console.log('PASS: ALL PHASE 1 HOST-RESOLVES-STORE TESTS PASSED (P0.1, P0.2, P1.1-P1.6, P2; 0 wrong-tenant rows)!');

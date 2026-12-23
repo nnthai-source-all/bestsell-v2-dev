@@ -26,7 +26,7 @@ const env = {
   BESTSELL_PLATFORM_ADMIN_PASSWORD: "PlatformAdmin!AuthTest2026",
 };
 
-const ORIGIN = "https://staging.bestsell.test";
+const ORIGIN = "https://staging.bestsell.vn";
 
 async function req(path, { method = "GET", cookie = null, body = null, ua = "Chrome-Desktop-Test/125", ip = "203.0.113.10", extraHeaders = {}, envOverride = null } = {}) {
   const headers = {

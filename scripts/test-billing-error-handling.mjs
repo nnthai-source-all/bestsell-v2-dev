@@ -10,7 +10,7 @@ const drizzleDir = join(ROOT, "drizzle");
 const journal = JSON.parse(readFileSync(join(drizzleDir, "meta/_journal.json"), "utf8"));
 const worker = (await import(pathToFileURL(join(ROOT, "worker/index.js")))).default;
 
-const ORIGIN = "https://bestsell.example";
+const ORIGIN = "https://bestsell.vn";
 const EXPECTED_MSG = "Hệ thống thanh toán tạm thời chưa sẵn sàng. Vui lòng thử lại sau.";
 
 function createFreshDb() {

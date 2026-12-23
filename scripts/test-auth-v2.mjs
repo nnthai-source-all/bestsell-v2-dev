@@ -28,7 +28,7 @@ const env = {
   BESTSELL_PLATFORM_ADMIN_PASSWORD: "PlatformAdmin!AuthTest2026",
 };
 
-const ORIGIN = "https://staging.bestsell.test";
+const ORIGIN = "https://staging.bestsell.vn";
 
 async function req(path, { method = "GET", cookie = null, body = null, ua = "Chrome-Desktop-Test/125", ip = "203.0.113.10", extraHeaders = {}, envOverride = null } = {}) {
   const headers = {
@@ -872,7 +872,7 @@ const seoEnv = {
     },
   },
 };
-const pubHtmlStaging = await worker.fetch(new Request("https://staging.bestsell.local/du-an-co-ban-1"), { ...seoEnv, ALLOW_PUBLIC_SEO_INDEX: "0" });
+const pubHtmlStaging = await worker.fetch(new Request("https://staging.bestsell.vn/du-an-co-ban-1"), { ...seoEnv, ALLOW_PUBLIC_SEO_INDEX: "0" });
 assert.equal(pubHtmlStaging.headers.get("X-Robots-Tag"), "noindex, nofollow");
 const pubHtmlProd = await worker.fetch(new Request("https://bestsell.vn/du-an-co-ban-1"), seoEnv);
 assert.equal(pubHtmlProd.status, 200);
@@ -1413,8 +1413,8 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
   // Group A (3a): Misconfigured string env vars alone (even BESTSELL_RUNTIME_ENV=local/test + loopback/*.test/*.example/*.local + NO CF-Ray/request.cf + string-spoofed verifier) MUST ALL FAIL CLOSED (403)!
   for (const spoofOrigin of [
     "http://127.0.0.1:8103",
-    "https://staging.bestsell.test",
-    "https://staging.example",
+    "https://staging.bestsell.vn",
+    "https://bestsell.local",
     "https://dev.bestsell.local",
     "https://www1.bestsell.vn",
   ]) {

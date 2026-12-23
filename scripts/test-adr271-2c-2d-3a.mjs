@@ -30,7 +30,7 @@ const baseEnv = {
   BESTSELL_SALE1_AURASLEEP_PASSWORD: 'Sale1Aura!TestPass2026',
 };
 
-const origin = 'https://staging.example';
+const origin = 'https://staging.bestsell.vn';
 
 async function req(path, { method = 'GET', cookie = null, body = undefined, hostUrl = origin, extraHeaders = {}, env = baseEnv } = {}) {
   const targetOrigin = new URL(hostUrl).origin;
@@ -401,9 +401,9 @@ assert.equal(domAdded.sslStatus, 'pending');
 assert.equal(domAdded.isActive, false);
 assert.ok(domAdded.verificationToken.startsWith('bestsell-verify='));
 
-// Pending (unverified) domain MUST NOT route on custom host
+// Pending (unverified) domain MUST NOT route on custom host (fail closed 404 before router)
 const pendingVisit = await req('/', { hostUrl: 'https://thesolaris-rieng.vn' });
-assert.equal(pendingVisit.status, 302, 'Unverified pending domain must NOT serve site');
+assert.equal(pendingVisit.status, 404, 'Unverified pending domain must fail closed with 404');
 
 // Collision / Anti-hijack: AuraSleep cannot claim unexpired domain held by Solaris
 assert.equal((await req(`/api/re-projects/${auraProjectId}/domains`, {
@@ -459,7 +459,7 @@ assert.equal(sslFailRes.status, 422);
 const sslFailData = await sslFailRes.json();
 assert.equal(sslFailData.domain.dnsStatus, 'verified');
 assert.equal(sslFailData.domain.sslStatus, 'error');
-assert.equal((await req('/', { hostUrl: 'https://thesolaris-rieng.vn' })).status, 302, 'Domain with SSL error must NOT route');
+assert.equal((await req('/', { hostUrl: 'https://thesolaris-rieng.vn' })).status, 404, 'Domain with SSL error must fail closed with 404');
 
 // Full mock verify success -> dnsStatus='verified' & sslStatus='active'
 const verifyOkRes = await req(`/api/re-projects/${projectId}/domains/thesolaris-rieng.vn/verify`, {
@@ -522,7 +522,7 @@ const delDomRes = await req(`/api/re-projects/${projectId}/domains/thesolaris-ri
   cookie: mocviOwner,
 });
 assert.equal(delDomRes.status, 200);
-assert.equal((await req('/', { hostUrl: 'https://thesolaris-rieng.vn' })).status, 302, 'Deleted domain must immediately stop routing');
+assert.equal((await req('/', { hostUrl: 'https://thesolaris-rieng.vn' })).status, 404, 'Deleted domain must fail closed with 404');
 
 // ---------------------------------------------------------------------------
 // 7. Nhịp 3B: Mặt Tiền 2 (/bds), Public Directory, and Public Site-Visit Booking

@@ -35,6 +35,7 @@ const RE_ALLOWED_SCRIPTS = new Set([
 ]);
 const STUDIO_ALLOWED_SCRIPTS = new Set([
   "/saas-ui/js/public-write.js",
+  "/saas-ui/js/published-site.js",
 ]);
 
 function cleanHostname(raw) {
@@ -67,6 +68,7 @@ function allowLoopbackMainHost(request, env, url) {
  * Resolve target kind strictly by full-string site_id convention (never splitting on '-'):
  * - `shop-${tenantId}` -> shop
  * - `studio-${tenantId}` -> studio
+ * - `site-${tenantId}` with published row in `staging_studio_pages` -> builder_site (production Studio site convention)
  * - otherwise must match a published row in `re_projects` for `(site_id, store_id)` -> re_project
  */
 export async function resolveDomainTarget(db, row) {
@@ -80,6 +82,13 @@ export async function resolveDomainTarget(db, row) {
   }
   if (siteId === `studio-${tenantId}`) {
     return { targetKind: "studio", tenantId, siteId, projectId: null, projectSlug: null };
+  }
+  if (siteId === `site-${tenantId}`) {
+    const pub = await db.prepare(
+      "SELECT 1 FROM staging_studio_pages WHERE store_id = ? AND revision_kind = 'published' LIMIT 1"
+    ).bind(tenantId).first();
+    if (!pub) return null;
+    return { targetKind: "builder_site", tenantId, siteId, projectId: null, projectSlug: null };
   }
 
   const proj = await db.prepare(
@@ -214,9 +223,24 @@ export async function classifyRequestHost(request, env, url, deps) {
     return { kind: "unassigned", host, domain: canonicalDomain, reason: "UNASSIGNED_SUBDOMAIN" };
   }
 
-  // 5. Custom domain outside bestsell.vn
+  // 5. Custom domain outside bestsell.vn: require active verified row in site_domains; fail closed (404 / 503)
   const customDomain = normalizeCustomDomain(host);
   if (customDomain) {
+    if (!env?.DB) {
+      return { kind: "db_error", host, domain: customDomain, reason: "DB_UNAVAILABLE" };
+    }
+    let domainRow;
+    try {
+      domainRow = await env.DB.prepare(
+        "SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status, updated_at " +
+        "FROM site_domains WHERE domain = ? AND dns_status = 'verified' AND ssl_status = 'active' LIMIT 1"
+      ).bind(customDomain).first();
+    } catch {
+      return { kind: "db_error", host, domain: customDomain, reason: "DOMAIN_LOOKUP_FAILED" };
+    }
+    if (!domainRow) {
+      return { kind: "unassigned", host, domain: customDomain, reason: "UNASSIGNED_CUSTOM_DOMAIN" };
+    }
     return { kind: "custom_domain", host, domain: customDomain };
   }
 
@@ -420,7 +444,7 @@ export function isAllowedTenantStaticAsset(pathname, hostCtx) {
   if (target === "re_project") {
     return RE_ALLOWED_SCRIPTS.has(pathname);
   }
-  if (target === "studio") {
+  if (target === "studio" || target === "builder_site") {
     if (STUDIO_ALLOWED_SCRIPTS.has(pathname)) return true;
     if (STUDIO_DEMO_IMAGE_RE.test(pathname)) return true;
     return false;
@@ -473,7 +497,7 @@ export function checkTenantHostRoutePolicy(pathname, method, hostCtx, pageLabels
     return { allowed: false, status: 404, code: "NOT_FOUND", error: "Không tìm thấy trang trên cửa hàng này." };
   }
 
-  if (hostCtx.targetKind === "studio") {
+  if (hostCtx.targetKind === "studio" || hostCtx.targetKind === "builder_site") {
     if (pathname === "/" || pathname === "") {
       return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
     }
@@ -484,7 +508,7 @@ export function checkTenantHostRoutePolicy(pathname, method, hostCtx, pageLabels
     if (pathname.startsWith("/sites/")) {
       return isRead ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
     }
-    if (pathname.startsWith("/api/public/glp/")) {
+    if (hostCtx.targetKind === "studio" && pathname.startsWith("/api/public/glp/")) {
       return m === "GET" ? { allowed: true } : { allowed: false, status: 405, code: "METHOD_NOT_ALLOWED", error: "Phương thức HTTP không được hỗ trợ." };
     }
     return { allowed: false, status: 404, code: "NOT_FOUND", error: "Không tìm thấy trang." };

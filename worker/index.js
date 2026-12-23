@@ -7707,7 +7707,7 @@ async function handleRealEstateSite(request, env, url, hostCtx = null) {
     if (hostCtx.targetKind === "shop") {
       return null;
     }
-    if (hostCtx.targetKind === "studio") {
+    if (hostCtx.targetKind === "studio" || hostCtx.targetKind === "builder_site") {
       if (url.pathname === "/" || url.pathname === "") {
         return await handlePublishedStudioPage(request, env, "/sites/" + hostCtx.tenantId + "/home");
       }
@@ -10001,6 +10001,11 @@ export default {
           if (url.pathname === "/" || url.pathname === "") {
             return Response.redirect(new URL("/saas-ui/shop.html", url.origin), 302);
           }
+        } else if (hostCtx.targetKind === "studio" || hostCtx.targetKind === "builder_site") {
+          const conflictCheck = verifyNoConflictingStoreParams(url, null, hostCtx);
+          if (!conflictCheck.ok) {
+            return errorResponse(conflictCheck.status, conflictCheck.code, conflictCheck.error);
+          }
         }
       }
       if (url.pathname === "/robots.txt") {
@@ -10086,7 +10091,7 @@ export default {
         }
         const [, store, page] = match;
         if (hostCtx.kind === "tenant_host") {
-          if (hostCtx.targetKind !== "studio" || store !== hostCtx.tenantId) {
+          if ((hostCtx.targetKind !== "studio" && hostCtx.targetKind !== "builder_site") || store !== hostCtx.tenantId) {
             return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang trên tên miền này.");
           }
           return handlePublishedStudioPage(request, env, "/sites/" + hostCtx.tenantId + "/" + (page || "home"));
