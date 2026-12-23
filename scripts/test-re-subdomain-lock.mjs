@@ -79,7 +79,9 @@ const call = (path, method = 'GET', token, body) =>
 
 function snapshot() {
   return {
-    siteDomains: db.prepare('SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status FROM site_domains ORDER BY domain').all(),
+    siteDomains: db.prepare(
+      'SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at FROM site_domains ORDER BY domain'
+    ).all(),
     routes: db.prepare('SELECT slug, site_id FROM staging_site_routes ORDER BY slug').all(),
     projects: db.prepare('SELECT project_id, site_id, slug, published_json, published_at FROM re_projects ORDER BY project_id').all(),
   };
@@ -241,7 +243,12 @@ db.prepare(
   await call('/api/re-projects/izumi-demo/draft', 'PUT', tokOwner, {
     project: { projectName: 'Izumi V3 Concurrent', publishAddressMode: 'subdomain', publishSubdomain: 'izumi-demo' },
   });
-  const domainsBefore = db.prepare('SELECT domain, site_id, tenant_id FROM site_domains ORDER BY domain').all();
+  // Compare ALL 11 columns of site_domains except verified_at & updated_at (which W:7720 intentionally refreshes on republish)
+  const stripRepublishTimestamps = (rows) =>
+    rows.map(({ verified_at, updated_at, ...rest }) => rest);
+  const domainsBefore = db.prepare(
+    'SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at FROM site_domains ORDER BY domain'
+  ).all();
   const [resKeep, resChange] = await Promise.all([
     call('/api/re-projects/izumi-demo/publish', 'POST', tokOwner),
     call('/api/re-projects/new-re-proj/publish', 'POST', tokOwner),
@@ -249,9 +256,15 @@ db.prepare(
   assert.equal(resKeep.status, 200);
   assert.equal(resChange.status, 409);
   assert.equal((await resChange.json()).code, 'SUBDOMAIN_CHANGES_PAUSED');
-  const domainsAfter = db.prepare('SELECT domain, site_id, tenant_id FROM site_domains ORDER BY domain').all();
-  assert.deepEqual(domainsAfter, domainsBefore, 'site_domains must remain completely intact');
-  console.log('PASS Case 7: concurrent keep (200) vs change (409), site_domains intact');
+  const domainsAfter = db.prepare(
+    'SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at FROM site_domains ORDER BY domain'
+  ).all();
+  assert.deepEqual(
+    stripRepublishTimestamps(domainsAfter),
+    stripRepublishTimestamps(domainsBefore),
+    'All non-timestamp columns of site_domains must remain completely intact'
+  );
+  console.log('PASS Case 7: concurrent keep (200) vs change (409), all non-timestamp columns of site_domains intact');
 }
 
 // =========================================================================

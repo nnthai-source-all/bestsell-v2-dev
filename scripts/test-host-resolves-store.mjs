@@ -39,9 +39,13 @@ const mockAssets = {
       return new Response('Not Found', { status: 404 });
     }
     const ext = extname(full).toLowerCase();
-    return new Response(readFileSync(full), {
+    const resolvedRel = rel.startsWith('saas-ui/') ? rel.slice('saas-ui/'.length) : rel;
+    return new Response(req.method === 'HEAD' ? null : readFileSync(full), {
       status: 200,
-      headers: { 'Content-Type': MIME[ext] || 'application/octet-stream' },
+      headers: {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'X-BestSell-Resolved-Asset': resolvedRel,
+      },
     });
   },
 };

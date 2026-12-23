@@ -62,8 +62,11 @@ export const TENANT_ASSET_ALLOWED_EXTS = new Set([
   ".woff2",
   ".woff",
   ".ttf",
-  ".pdf",
 ]);
+export const TENANT_ALLOWED_EXACT_ASSETS = new Set([
+  "assets/docs/bestsell-brochure-sample.pdf",
+]);
+const VALID_STATIC_TARGET_KINDS = new Set(["shop", "re_project", "studio", "builder_site"]);
 const SAFE_TENANT_REL_PATH_RE = /^[a-z0-9._/-]+$/;
 
 const SHOP_ALLOWED_SCRIPTS = new Set([
@@ -283,10 +286,34 @@ export async function classifyRequestHost(request, env, url, deps) {
     if (!domainRow) {
       return { kind: "unassigned", host, domain: customDomain, reason: "UNASSIGNED_CUSTOM_DOMAIN" };
     }
-    return { kind: "custom_domain", host, domain: customDomain };
+    let resolved = null;
+    try {
+      resolved = await resolveDomainTarget(env.DB, domainRow);
+    } catch {
+      return { kind: "db_error", host, domain: customDomain, reason: "TARGET_RESOLUTION_FAILED" };
+    }
+    return {
+      kind: "custom_domain",
+      host,
+      domain: customDomain,
+      tenantId: resolved?.tenantId || String(domainRow.tenant_id || "").trim().toLowerCase() || null,
+      targetKind: resolved?.targetKind || null,
+      siteId: resolved?.siteId || String(domainRow.site_id || "").trim() || null,
+      projectId: resolved?.projectId || null,
+      projectSlug: resolved?.projectSlug || null,
+      source: "site_domains",
+    };
   }
 
   return { kind: "unassigned", host, reason: "UNCLASSIFIED_HOST" };
+}
+
+/**
+ * Whether static file responses on this host are governed by the final-path
+ * allowlist and require a trusted resolved asset path from env.ASSETS.
+ */
+export function isPolicyScopedStaticHost(hostCtx) {
+  return hostCtx?.kind === "tenant_host" || hostCtx?.kind === "custom_domain";
 }
 
 /**
@@ -520,7 +547,11 @@ export function isAllowedTenantFinalStaticPath(relPath, hostCtx, options = {}) {
   const ext = base.slice(dotIdx);
 
   const target = hostCtx?.targetKind;
+  if (!VALID_STATIC_TARGET_KINDS.has(target)) return false;
   if (options.allowShopHtml === true && target === "shop" && relPath === "shop.html") {
+    return true;
+  }
+  if (TENANT_ALLOWED_EXACT_ASSETS.has(relPath)) {
     return true;
   }
   if (relPath.startsWith("css/")) {

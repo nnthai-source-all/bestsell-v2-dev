@@ -10,6 +10,7 @@ import {
   getLegacyHostForTenant,
   isAllowedTenantFinalStaticPath,
   isHostMappingGuardError,
+  isPolicyScopedStaticHost,
   isProtectedLegacyHost,
   isSupportedShopStoreId,
   requireStrictSameOrigin,
@@ -5444,6 +5445,46 @@ async function handleStatic(request, env, url, hostCtx = null) {
   }
 
   const p = url.pathname;
+  if (isPolicyScopedStaticHost(hostCtx)) {
+    const allowShopHtml = hostCtx.targetKind === "shop";
+    const canonicalRel = canonicalizeTenantStaticRelPath(p);
+    if (!canonicalRel || !isAllowedTenantFinalStaticPath(canonicalRel, hostCtx, { allowShopHtml })) {
+      return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+    }
+    if (!env?.ASSETS || typeof env.ASSETS.fetch !== "function") {
+      return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+    }
+    const canonicalUrl = new URL("/saas-ui/" + canonicalRel, url.origin);
+    const assetResp = await env.ASSETS.fetch(new Request(canonicalUrl, { method }));
+    if (!assetResp.ok) {
+      return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+    }
+    const resolvedAsset = assetResp.headers.get("X-BestSell-Resolved-Asset");
+    if (
+      !resolvedAsset ||
+      resolvedAsset !== canonicalRel ||
+      !isAllowedTenantFinalStaticPath(resolvedAsset, hostCtx, { allowShopHtml })
+    ) {
+      return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+    }
+    const headers = new Headers(assetResp.headers);
+    headers.delete("X-BestSell-Resolved-Asset");
+    headers.delete("X-Robots-Tag");
+    const canonicalPath = "/saas-ui/" + canonicalRel;
+    for (const [k, v] of Object.entries(staticAssetSecurityHeaders(env, canonicalPath))) {
+      headers.set(k, v);
+    }
+    const ct = (headers.get("Content-Type") || "").toLowerCase();
+    if (ct.includes("text/html") || canonicalPath.endsWith(".html")) {
+      applyCspHeader(headers, env, resolveStaticCspProfile(canonicalPath));
+    }
+    return new Response(method === "HEAD" ? null : assetResp.body, {
+      status: assetResp.status,
+      statusText: assetResp.statusText,
+      headers,
+    });
+  }
+
   if (p === "/shop/shophongto" || p === "/shop/shophongto/" || p === "/shophongto" || p === "/shophongto/") {
     return Response.redirect(new URL("/saas-ui/shop.html?shop=shophongto", url.origin), 302);
   }
@@ -5504,22 +5545,7 @@ async function handleStatic(request, env, url, hostCtx = null) {
   }
 
   if (env?.ASSETS && typeof env.ASSETS.fetch === "function") {
-    let fetchReq = request;
-    const isTenantHost = hostCtx?.kind === "tenant_host";
-    const allowShopHtml = isTenantHost && hostCtx.targetKind === "shop";
-    if (isTenantHost) {
-      const canonicalRel = canonicalizeTenantStaticRelPath(url.pathname);
-      if (!canonicalRel || !isAllowedTenantFinalStaticPath(canonicalRel, hostCtx, { allowShopHtml })) {
-        return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
-      }
-      const canonicalUrl = new URL("/saas-ui/" + canonicalRel, url.origin);
-      fetchReq = new Request(canonicalUrl, { method: request.method });
-    }
-    const assetResp = await env.ASSETS.fetch(fetchReq);
-    const resolvedAsset = assetResp.headers.get("X-BestSell-Resolved-Asset");
-    if (isTenantHost && resolvedAsset !== null && !isAllowedTenantFinalStaticPath(resolvedAsset, hostCtx, { allowShopHtml })) {
-      return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
-    }
+    const assetResp = await env.ASSETS.fetch(request);
     const headers = new Headers(assetResp.headers);
     headers.delete("X-BestSell-Resolved-Asset");
     headers.delete("X-Robots-Tag");
@@ -10719,15 +10745,29 @@ export default {
         if (request.method !== "GET" && request.method !== "HEAD") {
           return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
         }
-        const favUrl = new URL("/saas-ui/assets/bestsell-favicon.png", url.origin);
+        const favRel = "assets/bestsell-favicon.png";
+        const favUrl = new URL("/saas-ui/" + favRel, url.origin);
         const favResp = await env.ASSETS.fetch(new Request(favUrl, { method: request.method }));
         if (favResp.ok) {
+          if (isPolicyScopedStaticHost(hostCtx)) {
+            const resolvedAsset = favResp.headers.get("X-BestSell-Resolved-Asset");
+            if (
+              !resolvedAsset ||
+              resolvedAsset !== favRel ||
+              !isAllowedTenantFinalStaticPath(resolvedAsset, hostCtx, { allowShopHtml: false })
+            ) {
+              return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+            }
+          }
           const headers = new Headers(favResp.headers);
           headers.delete("X-BestSell-Resolved-Asset");
           for (const [k, v] of Object.entries(baseSecurityHeaders())) headers.set(k, v);
           headers.set("Content-Type", "image/png");
           headers.set("Cache-Control", "public, max-age=86400");
           return new Response(request.method === "HEAD" ? null : favResp.body, { status: 200, headers });
+        }
+        if (isPolicyScopedStaticHost(hostCtx)) {
+          return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
         }
       }
       if (url.pathname === "/api/tenant/payment-settings") {
