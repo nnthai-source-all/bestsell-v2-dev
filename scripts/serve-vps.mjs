@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createSqliteD1Adapter } from './lib/sqlite-adapter.mjs';
 
 const ROOT = resolve(process.argv[2] || process.cwd());
 const PORT = Number(process.env.PORT || 8100);
@@ -149,35 +150,12 @@ const MIME = {
 const IMMUTABLE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.woff2', '.woff', '.ttf', '.ico', '.mp4', '.webm']);
 
 const baseEnv = {
-  DB: {
-    prepare(sql) {
-      const wrap = (args = []) => {
-        const stmt = db.prepare(sql);
-        return {
-          bind(...nextArgs) { return wrap(nextArgs); },
-          _execInBatch: () => stmt.run(...args),
-          first: async () => stmt.get(...args) ?? null,
-          all: async () => ({ results: stmt.all(...args) }),
-          run: async () => stmt.run(...args),
-        };
-      };
-      return wrap([]);
+  DB: createSqliteD1Adapter(db, {
+    onFatal() {
+      console.error('[serve-vps] FATAL DB_CONNECTION_UNUSABLE: rollback failed while transaction open; exiting for supervisor restart.');
+      process.exit(1);
     },
-    async batch(stmts) {
-      db.exec('BEGIN IMMEDIATE;');
-      try {
-        const results = [];
-        for (const s of stmts) {
-          results.push(s._execInBatch ? s._execInBatch() : await s.run());
-        }
-        db.exec('COMMIT;');
-        return results;
-      } catch (err) {
-        try { db.exec('ROLLBACK;'); } catch {}
-        throw err;
-      }
-    },
-  },
+  }),
   ASSETS: {
     async fetch(req) {
       const u = new URL(req.url);

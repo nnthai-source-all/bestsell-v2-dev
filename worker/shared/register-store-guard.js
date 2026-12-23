@@ -39,12 +39,22 @@ export const EXCLUDED_STORE_ID_TABLES = Object.freeze([
   ["idempotency_keys", "tenant_id", "Khóa chống lặp yêu cầu tạm thời (TTL), không phải bằng chứng sở hữu."],
 ]);
 
-export const STORE_ID_IN_USE_EXISTS_SQL = OWNED_STORE_ID_TABLES
+// 27 durable business tables only (used by shop-subdomain step 8 so existing site_domains rows proceed to step 9 SUBDOMAIN_IN_USE).
+export const OWNED_STORE_ID_ONLY_EXISTS_SQL = OWNED_STORE_ID_TABLES
   .map(([tbl, col]) => `EXISTS (SELECT 1 FROM ${tbl} WHERE ${col} IS NOT NULL AND LOWER(${col}) = LOWER(?))`)
   .join(" OR ");
 
-export function bindStoreIdInUseArgs(storeId) {
+export function bindOwnedStoreIdOnlyArgs(storeId) {
   return Array(OWNED_STORE_ID_TABLES.length).fill(storeId);
+}
+
+// Full self-serve registration conflict predicate: 27 durable business tables OR managed subdomain label already claimed in site_domains.
+export const STORE_ID_IN_USE_EXISTS_SQL =
+  OWNED_STORE_ID_ONLY_EXISTS_SQL +
+  " OR EXISTS (SELECT 1 FROM site_domains WHERE verification_token = 'bestsell-managed-subdomain' AND LOWER(domain) = LOWER(?) || '.bestsell.vn')";
+
+export function bindStoreIdInUseArgs(storeId) {
+  return Array(OWNED_STORE_ID_TABLES.length + 1).fill(storeId);
 }
 
 export async function isStoreIdInUseInDb(db, storeId) {

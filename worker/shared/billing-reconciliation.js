@@ -149,3 +149,24 @@ export function paidTermStatus(paidRows, tenantId, currentTier, now) {
   const status = now < end ? "active" : now < graceEnd ? "grace" : "expired";
   return { status, expiresAt: new Date(end).toISOString(), graceEndsAt: new Date(graceEnd).toISOString() };
 }
+
+// Pure synchronous evaluator shared by loadBillingTrial and transactional write checks.
+export function evaluateBillingExpiry(invoiceRows, tenantId, planTier, nowMs = Date.now()) {
+  const rows = Array.isArray(invoiceRows) ? invoiceRows : [];
+  const claimed = rows.some(row => row.amount_vnd === 0);
+  const trial = rows.find(row => row.amount_vnd === 0 && row.approved_by === "system_trial");
+  const paidRows = rows.filter(row => row.plan_tier && row.amount_vnd > 0);
+  const hasPaidPlan = planTier !== "basic_1site" || paidRows.length > 0;
+  const end = trial && subscriptionTerms([trial]).get(tenantId);
+  const isCurrent = Boolean(end && !hasPaidPlan);
+  const paidTerm = paidTermStatus(paidRows, tenantId, planTier, nowMs);
+  return {
+    paidTerm,
+    eligible: !claimed && !hasPaidPlan,
+    claimed,
+    isCurrent,
+    trial: trial || null,
+    end: Number.isFinite(end) ? end : null,
+    expired: Boolean(isCurrent && end <= nowMs),
+  };
+}
