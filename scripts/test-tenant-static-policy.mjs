@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, normalize, relative, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, normalize, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { createSqliteD1Adapter } from './sqlite-d1-adapter.mjs';
@@ -21,11 +22,20 @@ for (const { tag } of journal.entries) {
 
 const now = '2026-12-23T09:00:00.000Z';
 
-// Seed managed subdomain hosts
+// Seed managed subdomain hosts (tenant_host): shop (no home), shop (with home), builder_site, studio, re_project
 db.prepare(
   `INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
    VALUES ('coffee-shop.bestsell.vn', 'shop-coffee-shop', 'coffee-shop', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-12-31T23:59:59.000Z', ?, ?, ?)`
 ).run(now, now, now);
+
+db.prepare(
+  `INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
+   VALUES ('coffee-home.bestsell.vn', 'shop-coffee-home', 'coffee-home', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-12-31T23:59:59.000Z', ?, ?, ?)`
+).run(now, now, now);
+db.prepare(
+  `INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at)
+   VALUES ('coffee-home', 'home', 'published', '[]', ?)`
+).run(now);
 
 db.prepare(
   `INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
@@ -36,7 +46,10 @@ db.prepare(
    VALUES ('izumi-tenant', 'home', 'published', '[]', ?)`
 ).run(now);
 
-// Seed studio + RE project + custom domains for all 4 target kinds + unknown + unverified
+db.prepare(
+  `INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
+   VALUES ('studio-demo.bestsell.vn', 'studio-st-custom', 'st-custom', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-12-31T23:59:59.000Z', ?, ?, ?)`
+).run(now, now, now);
 db.prepare(
   `INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at)
    VALUES ('st-custom', 'home', 'published', '[]', ?)`
@@ -49,9 +62,23 @@ db.prepare(
   `INSERT INTO re_projects (project_id, site_id, store_id, slug, draft_json, published_json, published_at, updated_at)
    VALUES (?, ?, 're-tenant', 're-custom-proj', ?, ?, ?, ?)`
 ).run(reProjId, reSiteId, reJson, reJson, now, now);
+db.prepare(
+  `INSERT INTO staging_site_routes (slug, site_id) VALUES ('re-custom-proj', ?)`
+).run(reSiteId);
+db.prepare(
+  `INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
+   VALUES ('re-demo.bestsell.vn', ?, 're-tenant', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-12-31T23:59:59.000Z', ?, ?, ?)`
+).run(reSiteId, now, now, now);
+
+// Seed custom domains (7 fixtures): shop w/ home, shop w/o home, site, studio, re_project, unknown, unverified
+db.prepare(
+  `INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at)
+   VALUES ('custom-shop-home', 'home', 'published', '[]', ?)`
+).run(now);
 
 const customDomainSeeds = [
-  ['shop-custom.example.com', 'shop-custom-shop', 'custom-shop', 'tok-shop', 'verified', 'active'],
+  ['shop-with-home.example.com', 'shop-custom-shop-home', 'custom-shop-home', 'tok-sh1', 'verified', 'active'],
+  ['shop-no-home.example.com', 'shop-custom-shop-nohome', 'custom-shop-nohome', 'tok-sh2', 'verified', 'active'],
   ['site-custom.example.com', 'site-izumi-tenant', 'izumi-tenant', 'tok-site', 'verified', 'active'],
   ['studio-custom.example.com', 'studio-st-custom', 'st-custom', 'tok-studio', 'verified', 'active'],
   ['re-custom.example.com', reSiteId, 're-tenant', 'tok-re', 'verified', 'active'],
@@ -118,11 +145,12 @@ const vpsLikeAssets = {
   },
 };
 
-const env = { DB: createSqliteD1Adapter(db), ASSETS: vpsLikeAssets, CSP_MODE: 'enforce' };
+const d1 = createSqliteD1Adapter(db);
+const env = { DB: d1, ASSETS: vpsLikeAssets, CSP_MODE: 'enforce' };
 const sha256Buf = (buf) => createHash('sha256').update(buf).digest('hex');
 
-async function reqHost(host, rawPath, method = 'GET', customEnv = env) {
-  return worker.fetch(new Request(`https://${host}${rawPath}`, { method, headers: { Host: host } }), customEnv);
+async function reqHost(host, rawPath, method = 'GET', customEnv = env, targetWorker = worker) {
+  return targetWorker.fetch(new Request(`https://${host}${rawPath}`, { method, headers: { Host: host } }), customEnv);
 }
 
 // =========================================================================
@@ -199,7 +227,7 @@ for (const method of ['GET', 'HEAD']) {
 console.log('PASS Section 2: allowed shop assets + /favicon.ico return 200 (GET & HEAD) with exact bytes & 0 header leaks');
 
 // =========================================================================
-// 3. P1.2: Trusted resolved asset header enforcement (handleStatic + /favicon.ico, GET & HEAD)
+// 3. Trusted resolved asset header enforcement on tenant_host (handleStatic + /favicon.ico, GET & HEAD)
 // =========================================================================
 {
   const makeMockEnv = (headerValue, status = 200) => ({
@@ -214,22 +242,16 @@ console.log('PASS Section 2: allowed shop assets + /favicon.ico return 200 (GET 
     },
   });
 
-  const scopedHosts = ['coffee-shop.bestsell.vn', 'shop-custom.example.com'];
-  for (const host of scopedHosts) {
+  for (const host of ['coffee-shop.bestsell.vn', 'shophongto.bestsell.vn']) {
     for (const method of ['GET', 'HEAD']) {
-      // Missing header -> 404 (handleStatic & /favicon.ico)
       assert.equal((await reqHost(host, '/saas-ui/css/app.css', method, makeMockEnv(undefined))).status, 404);
       assert.equal((await reqHost(host, '/favicon.ico', method, makeMockEnv(undefined))).status, 404);
-      // Swapped to ANOTHER allowed file -> 404 (handleStatic & /favicon.ico)
       assert.equal((await reqHost(host, '/saas-ui/css/app.css', method, makeMockEnv('css/tokens.css'))).status, 404);
       assert.equal((await reqHost(host, '/favicon.ico', method, makeMockEnv('assets/bestsell-logo.png'))).status, 404);
-      // Pointing to disallowed file -> 404 (handleStatic & /favicon.ico)
       assert.equal((await reqHost(host, '/saas-ui/css/app.css', method, makeMockEnv('tenant-admin.html'))).status, 404);
       assert.equal((await reqHost(host, '/favicon.ico', method, makeMockEnv('tenant-admin.html'))).status, 404);
-      // Missing file (ASSETS 404) -> 404 (handleStatic & /favicon.ico)
       assert.equal((await reqHost(host, '/saas-ui/css/app.css', method, makeMockEnv('css/app.css', 404))).status, 404);
       assert.equal((await reqHost(host, '/favicon.ico', method, makeMockEnv('assets/bestsell-favicon.png', 404))).status, 404);
-      // Exact matching header -> 200, header stripped
       const okCss = await reqHost(host, '/saas-ui/css/app.css', method, makeMockEnv('css/app.css'));
       assert.equal(okCss.status, 200);
       assert.equal(okCss.headers.get('X-BestSell-Resolved-Asset'), null);
@@ -238,111 +260,211 @@ console.log('PASS Section 2: allowed shop assets + /favicon.ico return 200 (GET 
       assert.equal(okFav.headers.get('X-BestSell-Resolved-Asset'), null);
     }
   }
-  // Main host does NOT require X-BestSell-Resolved-Asset header
   assert.equal((await reqHost('bestsell.vn', '/saas-ui/css/app.css', 'GET', makeMockEnv(undefined))).status, 200);
   assert.equal((await reqHost('bestsell.vn', '/favicon.ico', 'GET', makeMockEnv(undefined))).status, 200);
-  console.log('PASS Section 3: trusted resolved asset header enforced on tenant_host & custom_domain (handleStatic + /favicon.ico, GET & HEAD)');
+  console.log('PASS Section 3: trusted resolved asset header enforced on tenant_host (handleStatic + /favicon.ico, GET & HEAD)');
 }
 
 // =========================================================================
-// 4. P1.1: Custom domains (shop, builder_site, studio, re_project, unknown, unverified)
+// 4. Custom domain known debt + byte-for-byte equivalence vs main (status, Location, SHA-256, DB query count)
 // =========================================================================
 {
-  const ADMIN_BLOCKED = [
-    '/saas-ui/tenant-admin',
-    '/saas-ui/tenant-admin.html',
-    '/saas-ui/platform-admin.html',
-    '/saas-ui/auth.html',
-    '/saas-ui/index.html',
-    '/saas-ui/builder.html',
-    '/admin',
-    '/platform-admin',
-  ];
-  const customCases = [
-    {
-      host: 'shop-custom.example.com',
-      checkRoot: false,
-      allowed: [
-        ['/saas-ui/shop.html', 'shop.html'],
-        ['/saas-ui/js/shop-page.js', 'js/shop-page.js'],
-        ['/saas-ui/css/app.css', 'css/app.css'],
-        ['/assets/bestsell-favicon.png', 'assets/bestsell-favicon.png'],
-      ],
-      blockedExtra: ['/saas-ui/js/published-site.js', '/saas-ui/js/re-master-store.js'],
-    },
-    {
-      host: 'site-custom.example.com',
-      checkRoot: true,
-      allowed: [
-        ['/saas-ui/js/published-site.js', 'js/published-site.js'],
-        ['/saas-ui/css/app.css', 'css/app.css'],
-        ['/saas-ui/assets/docs/bestsell-brochure-sample.pdf', 'assets/docs/bestsell-brochure-sample.pdf'],
-      ],
-      blockedExtra: ['/saas-ui/shop.html', '/saas-ui/js/shop-page.js'],
-    },
-    {
-      host: 'studio-custom.example.com',
-      checkRoot: true,
-      allowed: [
-        ['/saas-ui/js/published-site.js', 'js/published-site.js'],
-        ['/saas-ui/css/app.css', 'css/app.css'],
-      ],
-      blockedExtra: ['/saas-ui/shop.html', '/saas-ui/js/shop-page.js'],
-    },
-    {
-      host: 're-custom.example.com',
-      checkRoot: true,
-      allowed: [
-        ['/saas-ui/js/re-master-store.js', 'js/re-master-store.js'],
-        ['/saas-ui/demos/re-master/re-master-page.js', 'demos/re-master/re-master-page.js'],
-        ['/saas-ui/css/app.css', 'css/app.css'],
-      ],
-      blockedExtra: ['/saas-ui/shop.html', '/saas-ui/js/shop-page.js'],
-    },
-  ];
+  // Known debt record (nợ đã biết, xem 138): verified custom domain serves /saas-ui/tenant-admin.html with 200 like main
+  const debtRes = await reqHost('shop-no-home.example.com', '/saas-ui/tenant-admin.html', 'GET');
+  assert.equal(debtRes.status, 200, 'Known debt (see 138): verified custom domain retains main behavior for /saas-ui/tenant-admin.html');
+  assert.equal(debtRes.headers.get('X-BestSell-Resolved-Asset'), null);
 
-  for (const tc of customCases) {
-    if (tc.checkRoot) {
-      const rootRes = await reqHost(tc.host, '/', 'GET');
-      assert.equal(rootRes.status, 200, `Root / must still serve 200 on ${tc.host}, got ${rootRes.status}`);
+  // Materialize main worker into a temp directory for exact equivalence testing
+  const tmpMainDir = mkdtempSync(join(tmpdir(), 'bestsell-main-worker-'));
+  try {
+    const mainWorkerFiles = execSync('git ls-tree -r --name-only main worker/', { cwd: ROOT, encoding: 'utf8' })
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    for (const f of mainWorkerFiles) {
+      const dest = join(tmpMainDir, f);
+      mkdirSync(dirname(dest), { recursive: true });
+      const content = execSync(`git show main:${f}`, { cwd: ROOT });
+      writeFileSync(dest, content);
     }
-    for (const method of ['GET', 'HEAD']) {
-      for (const bad of [...ADMIN_BLOCKED, ...tc.blockedExtra]) {
-        const r = await reqHost(tc.host, bad, method);
-        assert.equal(r.status, 404, `Expected 404 on ${tc.host} ${method} ${bad}, got ${r.status}`);
-        assert.equal(r.headers.get('X-BestSell-Resolved-Asset'), null);
+    const mainWorker = (await import(pathToFileURL(join(tmpMainDir, 'worker/index.js')))).default;
+
+    const makeCountingEnv = ({ failReProjects = false } = {}) => {
+      const counter = { queries: 0 };
+      const wrapStmt = (stmt, sql) => {
+        const isDirectRe = failReProjects && /\bFROM\s+re_projects\b/i.test(sql) && !/\bJOIN\b/i.test(sql);
+        const runFail = async () => {
+          counter.queries++;
+          throw new Error('SIMULATED_RE_PROJECTS_ERR');
+        };
+        return {
+          bind(...args) {
+            return wrapStmt(stmt.bind(...args), sql);
+          },
+          first: isDirectRe ? runFail : async () => { counter.queries++; return stmt.first(); },
+          all: isDirectRe ? runFail : async () => { counter.queries++; return stmt.all(); },
+          run: isDirectRe ? runFail : async () => { counter.queries++; return stmt.run(); },
+        };
+      };
+      const wrappedDb = {
+        prepare(sql) {
+          return wrapStmt(d1.prepare(sql), sql);
+        },
+        async batch(stmts) {
+          counter.queries += stmts.length;
+          return d1.batch(stmts);
+        },
+      };
+      return { env: { DB: wrappedDb, ASSETS: vpsLikeAssets, CSP_MODE: 'enforce' }, counter };
+    };
+
+    const customHosts = [
+      'shop-with-home.example.com',
+      'shop-no-home.example.com',
+      'site-custom.example.com',
+      'studio-custom.example.com',
+      're-custom.example.com',
+      'unknown-custom.example.com',
+      'unverified-custom.example.com',
+    ];
+    const customPaths = [
+      '/',
+      '/api/health',
+      '/api/auth/me',
+      '/saas-ui/tenant-admin.html',
+      '/saas-ui/js/published-site.js',
+      '/saas-ui/js/bds-page.js',
+      '/bds',
+      '/bds/en',
+      '/admin',
+      '/auth',
+      '/billing',
+      '/favicon.ico',
+      '/saas-ui/css/app.css',
+      '/saas-ui/assets/bestsell-favicon.png',
+      '/sites/izumi-tenant/home',
+      '/re-custom-proj',
+    ];
+
+    const hashRespBody = async (res, path) => {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (path === '/api/health' && buf.length > 0) {
+        // /api/health embeds live new Date().toISOString() in "time"; normalize that field only
+        const norm = buf.toString('utf8').replace(/"time":"[^"]+"/g, '"time":"<TS>"');
+        return sha256Buf(Buffer.from(norm, 'utf8'));
       }
-      for (const [reqPath, relFile] of tc.allowed) {
-        const r = await reqHost(tc.host, reqPath, method);
-        assert.equal(r.status, 200, `Expected 200 on ${tc.host} ${method} ${reqPath}, got ${r.status}`);
-        assert.equal(r.headers.get('X-BestSell-Resolved-Asset'), null);
-        if (method === 'GET') {
-          assert.equal(sha256Buf(Buffer.from(await r.arrayBuffer())), sha256Buf(readFileSync(join(SAAS_ROOT, relFile))));
+      return sha256Buf(buf);
+    };
+
+    let totalCells = 0;
+    for (const host of customHosts) {
+      for (const path of customPaths) {
+        for (const method of ['GET', 'HEAD']) {
+          const m = makeCountingEnv();
+          const b = makeCountingEnv();
+          const mainRes = await reqHost(host, path, method, m.env, mainWorker);
+          const branchRes = await reqHost(host, path, method, b.env, worker);
+          const mainHash = await hashRespBody(mainRes, path);
+          const branchHash = await hashRespBody(branchRes, path);
+          assert.equal(branchRes.status, mainRes.status, `Status mismatch ${host} ${method} ${path}`);
+          assert.equal(branchRes.headers.get('location'), mainRes.headers.get('location'), `Location mismatch ${host} ${method} ${path}`);
+          assert.equal(branchHash, mainHash, `Body SHA-256 mismatch ${host} ${method} ${path}`);
+          assert.equal(b.counter.queries, m.counter.queries, `DB query count mismatch ${host} ${method} ${path}: branch=${b.counter.queries} main=${m.counter.queries}`);
+          assert.equal(branchRes.headers.get('X-BestSell-Resolved-Asset'), null);
+          totalCells++;
         }
       }
-      const fav = await reqHost(tc.host, '/favicon.ico', method);
-      assert.equal(fav.status, 200);
-      assert.equal(fav.headers.get('X-BestSell-Resolved-Asset'), null);
     }
-  }
 
-  // Unknown target custom domain -> 404 for ALL static assets including css/assets/favicon
-  for (const p of ['/saas-ui/css/app.css', '/saas-ui/assets/bestsell-favicon.png', '/favicon.ico', '/saas-ui/tenant-admin.html']) {
-    for (const method of ['GET', 'HEAD']) {
-      assert.equal((await reqHost('unknown-custom.example.com', p, method)).status, 404);
+    // Error case: direct re_projects query throws on verified custom domain with home
+    for (const path of ['/', '/api/health', '/api/auth/me']) {
+      for (const method of ['GET', 'HEAD']) {
+        const m = makeCountingEnv({ failReProjects: true });
+        const b = makeCountingEnv({ failReProjects: true });
+        const mainRes = await reqHost('unknown-custom.example.com', path, method, m.env, mainWorker);
+        const branchRes = await reqHost('unknown-custom.example.com', path, method, b.env, worker);
+        const mainHash = await hashRespBody(mainRes, path);
+        const branchHash = await hashRespBody(branchRes, path);
+        assert.equal(branchRes.status, mainRes.status, `Error-case status mismatch ${method} ${path}`);
+        assert.equal(branchRes.headers.get('location'), mainRes.headers.get('location'));
+        assert.equal(branchHash, mainHash, `Error-case SHA mismatch ${method} ${path}`);
+        assert.equal(b.counter.queries, m.counter.queries, `Error-case DB query count mismatch ${method} ${path}`);
+        totalCells++;
+      }
     }
+    console.log(`PASS Section 4: custom_domain equivalence vs main (${totalCells}/${totalCells} cells exact match: status, Location, SHA-256, DB query count) + known debt recorded`);
+  } finally {
+    rmSync(tmpMainDir, { recursive: true, force: true });
   }
-
-  // Unverified custom domain -> 404 HOST_NOT_FOUND (same as main)
-  const unv = await reqHost('unverified-custom.example.com', '/saas-ui/css/app.css', 'GET');
-  assert.equal(unv.status, 404);
-  assert.equal((await unv.json()).code, 'HOST_NOT_FOUND');
-
-  console.log('PASS Section 4: custom domains (shop, builder_site, studio, re_project, unknown, unverified) enforced on GET & HEAD');
 }
 
 // =========================================================================
-// 5. Main host regression (existing routes 200 + intentional malformed % -> 404)
+// 5. tenant_host root (GET & HEAD) + every embedded local <script src> loads 200 on same host
+// =========================================================================
+{
+  const extractLocalScripts = (html) => {
+    const out = [];
+    const re = /<script\b[^>]*\bsrc=["']([^"']+)["']/gi;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const src = m[1].trim();
+      if (/^https?:\/\//i.test(src) || src.startsWith('//')) continue;
+      out.push(src);
+    }
+    return out;
+  };
+
+  const tenantTargets = [
+    { host: 'coffee-shop.bestsell.vn', label: 'shop (no home)', expectRootStatus: 302 },
+    { host: 'coffee-home.bestsell.vn', label: 'shop (with home)', expectRootStatus: 302 },
+    { host: 'izumi-site.bestsell.vn', label: 'builder_site', expectRootStatus: 200 },
+    { host: 'studio-demo.bestsell.vn', label: 'studio', expectRootStatus: 200 },
+    { host: 're-demo.bestsell.vn', label: 're_project', expectRootStatus: 200 },
+  ];
+
+  const scriptSummary = [];
+  for (const t of tenantTargets) {
+    const headRoot = await reqHost(t.host, '/', 'HEAD');
+    assert.equal(headRoot.status, t.expectRootStatus, `${t.label} HEAD / expected ${t.expectRootStatus}, got ${headRoot.status}`);
+    const getRoot = await reqHost(t.host, '/', 'GET');
+    assert.equal(getRoot.status, t.expectRootStatus, `${t.label} GET / expected ${t.expectRootStatus}, got ${getRoot.status}`);
+
+    let pageUrl = `https://${t.host}/`;
+    let htmlRes = getRoot;
+    if (getRoot.status === 302) {
+      const loc = getRoot.headers.get('location');
+      assert.ok(loc, `${t.label} 302 missing Location`);
+      const nextUrl = new URL(loc, pageUrl);
+      assert.equal(nextUrl.host, t.host, `${t.label} redirect stayed on same host`);
+      pageUrl = nextUrl.href;
+      const headFinal = await reqHost(t.host, nextUrl.pathname + nextUrl.search, 'HEAD');
+      assert.equal(headFinal.status, 200, `${t.label} HEAD ${nextUrl.pathname} expected 200`);
+      htmlRes = await reqHost(t.host, nextUrl.pathname + nextUrl.search, 'GET');
+      assert.equal(htmlRes.status, 200, `${t.label} GET ${nextUrl.pathname} expected 200`);
+    }
+
+    const html = await htmlRes.text();
+    const scripts = extractLocalScripts(html);
+    assert.ok(scripts.length > 0, `${t.label} HTML should reference at least 1 local script`);
+    for (const src of scripts) {
+      const resolvedUrl = new URL(src, pageUrl);
+      for (const method of ['GET', 'HEAD']) {
+        const sRes = await reqHost(t.host, resolvedUrl.pathname, method);
+        assert.equal(
+          sRes.status,
+          200,
+          `${t.label} embedded script ${resolvedUrl.pathname} (${method}) failed with ${sRes.status}`
+        );
+        assert.equal(sRes.headers.get('X-BestSell-Resolved-Asset'), null);
+      }
+    }
+    scriptSummary.push(`${t.label}: ${scripts.length} scripts OK`);
+  }
+  console.log(`PASS Section 5: tenant_host root (GET & HEAD) + embedded scripts verified (${scriptSummary.join('; ')})`);
+}
+
+// =========================================================================
+// 6. Main host regression (existing routes 200 + intentional malformed % -> 404)
 // =========================================================================
 {
   for (const p of ['/saas-ui/tenant-admin', '/saas-ui/js/tenant-admin-page.js', '/saas-ui/js/shell.js']) {
@@ -352,11 +474,11 @@ console.log('PASS Section 2: allowed shop assets + /favicon.ico return 200 (GET 
   }
   const badPct = await reqHost('bestsell.vn', '/saas-ui/assets/%');
   assert.equal(badPct.status, 404, 'Malformed percent-encoding on main host must return 404 (not 500)');
-  console.log('PASS Section 5: main host routes intact + GET /saas-ui/assets/% returns 404');
+  console.log('PASS Section 6: main host routes intact + GET /saas-ui/assets/% returns 404');
 }
 
 // =========================================================================
-// 6. Independent 337-file expected table sweep (NOT generated from code under test)
+// 7. Independent 337-file expected table sweep (NOT generated from code under test)
 // =========================================================================
 const expectedTable = JSON.parse(
   readFileSync(join(ROOT, 'scripts/fixtures/shop-static-allowlist-expected.json'), 'utf8')
@@ -380,13 +502,11 @@ for (const file of trackedFiles) {
   const urlPath = '/' + file;
   const diskHash = sha256Buf(readFileSync(join(ROOT, file)));
 
-  // Main host: 200 with exact disk SHA-256
   const mainRes = await reqHost('bestsell.vn', urlPath);
   assert.equal(mainRes.status, 200, `Main host failed for ${urlPath}: ${mainRes.status}`);
   assert.equal(mainRes.headers.get('X-BestSell-Resolved-Asset'), null);
   assert.equal(sha256Buf(Buffer.from(await mainRes.arrayBuffer())), diskHash, `Main SHA mismatch for ${urlPath}`);
 
-  // Shop host: exact status from independent fixture table
   const expectedStatus = expectedTable[urlPath];
   const shopRes = await reqHost('coffee-shop.bestsell.vn', urlPath);
   assert.equal(shopRes.status, expectedStatus, `Shop host ${urlPath}: expected ${expectedStatus}, got ${shopRes.status}`);
@@ -399,5 +519,5 @@ for (const file of trackedFiles) {
   }
 }
 
-console.log(`PASS Section 6: independent 337-file fixture sweep — main 200 (100% SHA), shop 200=${shop200}, shop 404=${shop404}`);
+console.log(`PASS Section 7: independent 337-file fixture sweep — main 200 (100% SHA), shop 200=${shop200}, shop 404=${shop404}`);
 console.log('ALL TENANT STATIC POLICY TESTS PASSED');

@@ -243,9 +243,19 @@ db.prepare(
   await call('/api/re-projects/izumi-demo/draft', 'PUT', tokOwner, {
     project: { projectName: 'Izumi V3 Concurrent', publishAddressMode: 'subdomain', publishSubdomain: 'izumi-demo' },
   });
-  // Compare ALL 11 columns of site_domains except verified_at & updated_at (which W:7720 intentionally refreshes on republish)
-  const stripRepublishTimestamps = (rows) =>
-    rows.map(({ verified_at, updated_at, ...rest }) => rest);
+  // Seed an unrelated site_domains row to verify all 11 of its columns stay byte-identical
+  db.prepare(
+    `INSERT OR IGNORE INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
+     VALUES ('unrelated-other.bestsell.vn', 'shop-other', 'other-tenant', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-12-31T23:59:59.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`
+  ).run();
+  // Compare ALL 11 columns of site_domains: ignore verified_at & updated_at ONLY for the republished row (izumi-demo.bestsell.vn);
+  // all other rows must match on all 11 columns verbatim.
+  const normalizeForRepublish = (rows) =>
+    rows.map((r) =>
+      r.domain === 'izumi-demo.bestsell.vn'
+        ? { ...r, verified_at: '<republished>', updated_at: '<republished>' }
+        : r
+    );
   const domainsBefore = db.prepare(
     'SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at FROM site_domains ORDER BY domain'
   ).all();
@@ -260,11 +270,11 @@ db.prepare(
     'SELECT domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at FROM site_domains ORDER BY domain'
   ).all();
   assert.deepEqual(
-    stripRepublishTimestamps(domainsAfter),
-    stripRepublishTimestamps(domainsBefore),
-    'All non-timestamp columns of site_domains must remain completely intact'
+    normalizeForRepublish(domainsAfter),
+    normalizeForRepublish(domainsBefore),
+    'Republished row may only refresh verified_at/updated_at; all other rows must match all 11 columns verbatim'
   );
-  console.log('PASS Case 7: concurrent keep (200) vs change (409), all non-timestamp columns of site_domains intact');
+  console.log('PASS Case 7: concurrent keep (200) vs change (409), site_domains intact (all 11 columns on other rows, only verified_at/updated_at on republished row)');
 }
 
 // =========================================================================

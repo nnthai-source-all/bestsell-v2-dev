@@ -286,23 +286,7 @@ export async function classifyRequestHost(request, env, url, deps) {
     if (!domainRow) {
       return { kind: "unassigned", host, domain: customDomain, reason: "UNASSIGNED_CUSTOM_DOMAIN" };
     }
-    let resolved = null;
-    try {
-      resolved = await resolveDomainTarget(env.DB, domainRow);
-    } catch {
-      return { kind: "db_error", host, domain: customDomain, reason: "TARGET_RESOLUTION_FAILED" };
-    }
-    return {
-      kind: "custom_domain",
-      host,
-      domain: customDomain,
-      tenantId: resolved?.tenantId || String(domainRow.tenant_id || "").trim().toLowerCase() || null,
-      targetKind: resolved?.targetKind || null,
-      siteId: resolved?.siteId || String(domainRow.site_id || "").trim() || null,
-      projectId: resolved?.projectId || null,
-      projectSlug: resolved?.projectSlug || null,
-      source: "site_domains",
-    };
+    return { kind: "custom_domain", host, domain: customDomain };
   }
 
   return { kind: "unassigned", host, reason: "UNCLASSIFIED_HOST" };
@@ -311,9 +295,11 @@ export async function classifyRequestHost(request, env, url, deps) {
 /**
  * Whether static file responses on this host are governed by the final-path
  * allowlist and require a trusted resolved asset path from env.ASSETS.
+ * Scoped strictly to `tenant_host` (*.bestsell.vn); `custom_domain` retains
+ * exact `main` behavior (deferred to topic `20261222-custom-domain-auto`, see 138).
  */
 export function isPolicyScopedStaticHost(hostCtx) {
-  return hostCtx?.kind === "tenant_host" || hostCtx?.kind === "custom_domain";
+  return hostCtx?.kind === "tenant_host";
 }
 
 /**
