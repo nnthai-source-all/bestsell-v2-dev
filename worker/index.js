@@ -22,7 +22,7 @@ import {
   isStoreIdInUseInDb,
 } from "./shared/register-store-guard.js";
 import { PLAN_CATALOG } from "./shared/plan-catalog.js";
-import { isSubdomainClaimsOpen } from "./shared/release-switches.js";
+import { isSubdomainClaimsOpen, isReSubdomainChangesOpen } from "./shared/release-switches.js";
 import { billingOffer, reconcileBillingInvoice, settlePlanSubscription, subscriptionTerms } from "./shared/billing-reconciliation.js";
 import {
   VN_BANKS,
@@ -7666,6 +7666,22 @@ async function handleRealEstateApi(request, env, url, hostCtx = null) {
       }
     }
     if (RESERVED_RE_SLUGS.has(slug)) return errorResponse(409, "RESERVED_SLUG", "Đường dẫn này dành cho hệ thống.");
+    if (!isReSubdomainChangesOpen()) {
+      const managedRows = (await env.DB.prepare(
+        "SELECT LOWER(domain) AS domain FROM site_domains WHERE site_id = ? AND tenant_id = ? AND verification_token = 'bestsell-managed-subdomain' ORDER BY domain ASC"
+      ).bind(identity.site_id, store).all()).results || [];
+      const nextHost = activeSubdomain ? String(activeSubdomain).toLowerCase() : "";
+      const unchanged = nextHost
+        ? (managedRows.length === 1 && managedRows[0].domain === nextHost)
+        : (managedRows.length === 0);
+      if (!unchanged) {
+        return errorResponse(
+          409,
+          "SUBDOMAIN_CHANGES_PAUSED",
+          "Tạm thời chưa thể thay đổi tên miền phụ của dự án. Nội dung chưa được xuất bản."
+        );
+      }
+    }
     const claimed = await env.DB.prepare(
       "INSERT INTO staging_site_routes (slug, site_id) SELECT p.slug, p.site_id FROM re_projects p WHERE p.project_id = ? " +
       "AND NOT EXISTS (SELECT 1 FROM site_slug_redirects WHERE old_slug = p.slug AND site_id <> p.site_id) " +

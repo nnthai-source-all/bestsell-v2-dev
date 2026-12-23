@@ -4,8 +4,13 @@
 
 export const releaseSwitches = {
   SUBDOMAIN_CLAIMS_OPEN: false,
+  RE_SUBDOMAIN_CHANGES_OPEN: false,
 };
 
 export function isSubdomainClaimsOpen() {
   return releaseSwitches.SUBDOMAIN_CLAIMS_OPEN === true;
+}
+
+export function isReSubdomainChangesOpen() {
+  return releaseSwitches.RE_SUBDOMAIN_CHANGES_OPEN === true;
 }
