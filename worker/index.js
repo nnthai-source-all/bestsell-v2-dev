@@ -4,9 +4,11 @@ import {
   MANAGED_SUBDOMAIN_TOKEN,
   PROTECTED_LEGACY_HOSTS,
   buildHostMappingGuardStatement,
+  canonicalizeTenantStaticRelPath,
   classifyRequestHost,
   checkTenantHostRoutePolicy,
   getLegacyHostForTenant,
+  isAllowedTenantFinalStaticPath,
   isHostMappingGuardError,
   isProtectedLegacyHost,
   isSupportedShopStoreId,
@@ -5435,7 +5437,7 @@ async function handleApi(request, env, url, hostCtx = null) {
   return errorResponse(404, "NOT_FOUND", "API endpoint không tồn tại.");
 }
 
-async function handleStatic(request, env, url) {
+async function handleStatic(request, env, url, hostCtx = null) {
   const method = request.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
     return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
@@ -5502,8 +5504,24 @@ async function handleStatic(request, env, url) {
   }
 
   if (env?.ASSETS && typeof env.ASSETS.fetch === "function") {
-    const assetResp = await env.ASSETS.fetch(request);
+    let fetchReq = request;
+    const isTenantHost = hostCtx?.kind === "tenant_host";
+    const allowShopHtml = isTenantHost && hostCtx.targetKind === "shop";
+    if (isTenantHost) {
+      const canonicalRel = canonicalizeTenantStaticRelPath(url.pathname);
+      if (!canonicalRel || !isAllowedTenantFinalStaticPath(canonicalRel, hostCtx, { allowShopHtml })) {
+        return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+      }
+      const canonicalUrl = new URL("/saas-ui/" + canonicalRel, url.origin);
+      fetchReq = new Request(canonicalUrl, { method: request.method });
+    }
+    const assetResp = await env.ASSETS.fetch(fetchReq);
+    const resolvedAsset = assetResp.headers.get("X-BestSell-Resolved-Asset");
+    if (isTenantHost && resolvedAsset !== null && !isAllowedTenantFinalStaticPath(resolvedAsset, hostCtx, { allowShopHtml })) {
+      return errorResponse(404, "NOT_FOUND", "Không tìm thấy trang.");
+    }
     const headers = new Headers(assetResp.headers);
+    headers.delete("X-BestSell-Resolved-Asset");
     headers.delete("X-Robots-Tag");
     for (const [k, v] of Object.entries(staticAssetSecurityHeaders(env, p))) {
       headers.set(k, v);
@@ -10674,11 +10692,7 @@ export default {
           return errorResponse(policy.status, policy.code, policy.error);
         }
         if (policy.directStatic) {
-          if (url.pathname.startsWith("/assets/") && env.ASSETS) {
-            const mapped = new URL("/saas-ui" + url.pathname + url.search, url.origin);
-            return await handleStatic(new Request(mapped, request), env, mapped);
-          }
-          return await handleStatic(request, env, url);
+          return await handleStatic(request, env, url, hostCtx);
         }
         if (hostCtx.targetKind === "shop" && (url.pathname === "/" || url.pathname === "" || url.pathname === "/saas-ui/shop.html")) {
           const conflictCheck = verifyNoConflictingStoreParams(url, null, hostCtx);
@@ -10709,6 +10723,7 @@ export default {
         const favResp = await env.ASSETS.fetch(new Request(favUrl, { method: request.method }));
         if (favResp.ok) {
           const headers = new Headers(favResp.headers);
+          headers.delete("X-BestSell-Resolved-Asset");
           for (const [k, v] of Object.entries(baseSecurityHeaders())) headers.set(k, v);
           headers.set("Content-Type", "image/png");
           headers.set("Cache-Control", "public, max-age=86400");
@@ -10798,9 +10813,9 @@ export default {
       }
       if (url.pathname.startsWith("/assets/") && env.ASSETS) {
         return await handleStatic(new Request(new URL("/saas-ui" + url.pathname + url.search, url.origin), request), env,
-          new URL("/saas-ui" + url.pathname + url.search, url.origin));
+          new URL("/saas-ui" + url.pathname + url.search, url.origin), hostCtx);
       }
-      return await handleRealEstateSite(request, env, url, hostCtx) || await handleStatic(request, env, url);
+      return await handleRealEstateSite(request, env, url, hostCtx) || await handleStatic(request, env, url, hostCtx);
     } catch (err) {
       return errorResponse(
         500,
