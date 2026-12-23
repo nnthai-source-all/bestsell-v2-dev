@@ -1,5 +1,6 @@
 import { monthlyGrantStatements, paidTermStatus } from "./shared/billing-reconciliation.js";
 import {
+  LEGACY_COMPAT_SHOP_HOSTS,
   buildHostMappingGuardStatement,
   classifyRequestHost,
   checkTenantHostRoutePolicy,
@@ -8,6 +9,11 @@ import {
   verifyExpectedStoreId,
   verifyNoConflictingStoreParams,
 } from "./shared/host-routing.js";
+import {
+  createSelfServeUserAndOwnerStoreAtomic,
+  createSelfServeWithAutoRetry,
+  isStoreIdInUseInDb,
+} from "./shared/register-store-guard.js";
 import { PLAN_CATALOG } from "./shared/plan-catalog.js";
 import { billingOffer, reconcileBillingInvoice, settlePlanSubscription, subscriptionTerms } from "./shared/billing-reconciliation.js";
 import {
@@ -954,6 +960,17 @@ async function ensureEnvAccountSyncedToDb(db, account) {
   } catch {
     return null;
   }
+}
+
+const RESERVED_REGISTER_STORE_IDS = new Set([
+  ...Object.values(LEGACY_COMPAT_SHOP_HOSTS).map((s) => String(s || "").trim().toLowerCase()),
+  ...ACCOUNT_DEFS.map((a) => String(a.storeId || "").trim().toLowerCase()),
+  ...Array.from(LEGACY_PRO_FIXTURE_TENANTS).map((s) => String(s || "").trim().toLowerCase()),
+].filter(Boolean));
+
+function isReservedRegisterStoreId(storeId) {
+  const normalized = String(storeId || "").trim().toLowerCase();
+  return !normalized || RESERVED_REGISTER_STORE_IDS.has(normalized);
 }
 
 async function getUserMemberships(db, userId, fallbackSession = null) {
@@ -2499,15 +2516,27 @@ async function handleAuthV2Routes(request, env, url) {
       }
     } else {
       const userId = "usr-" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
-      const storeId = "store-" + userId.slice(4, 12);
       const storeName = googleAlias ? `Cửa hàng ${googleAlias}` : "Cửa hàng BestSell";
-      await db.prepare(
-        "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
-        "VALUES (?, ?, ?, '', ?, 'google_oauth_only', 'user', ?, 0, 'active', ?, ?)"
-      ).bind(userId, email, googleAlias, storeName, nowIso, nowIso, nowIso).run();
-      await db.prepare(
-        "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES (?, ?, ?, ?, 'tenant_owner', 'active', 'google_oauth', ?)"
-      ).bind(crypto.randomUUID(), userId, storeId, storeName, nowIso).run();
+      const created = await createSelfServeWithAutoRetry(db, {
+        userId,
+        email,
+        alias: googleAlias,
+        phone: "",
+        storeName,
+        passwordHash: "google_oauth_only",
+        emailVerifiedAt: nowIso,
+        status: "active",
+        invitedBy: "google_oauth",
+        now: nowIso,
+      }, RESERVED_REGISTER_STORE_IDS);
+      if (!created?.ok) {
+        return failRedirect(
+          created?.code === "STORE_SLUG_TAKEN"
+            ? "store_slug_taken"
+            : (created?.status === 503 ? "service_unavailable" : "register_failed")
+        );
+      }
+      const storeId = created.storeId;
       await logAuthEvent(db, { userId, email, storeId, eventType: "REGISTER_GOOGLE", ip, ua, meta: { storeName } });
       dbUser = await db.prepare("SELECT * FROM users WHERE id = ? LIMIT 1").bind(userId).first();
     }
@@ -2568,18 +2597,45 @@ async function handleAuthV2Routes(request, env, url) {
     }
 
     const userId = "usr-" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
-    const storeId = (rawSlug && rawSlug.length >= 3 && !RESERVED_RE_SLUGS.has(rawSlug) ? rawSlug : "store-" + userId.slice(4, 12));
+    const hasExplicitSlug = Boolean(rawSlug && rawSlug.length >= 3 && !RESERVED_RE_SLUGS.has(rawSlug));
+    if (rawSlug && isReservedRegisterStoreId(rawSlug)) {
+      return errorResponse(409, "STORE_SLUG_TAKEN", "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác.");
+    }
+    if (hasExplicitSlug) {
+      const inUseCheck = await isStoreIdInUseInDb(db, rawSlug);
+      if (!inUseCheck.ok) {
+        return errorResponse(inUseCheck.status, inUseCheck.code, inUseCheck.error);
+      }
+      if (inUseCheck.inUse) {
+        return errorResponse(409, "STORE_SLUG_TAKEN", "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác.");
+      }
+    }
+
     const passwordHash = await hashPasswordPbkdf2(pwdCheck.value);
     const now = new Date().toISOString();
-
-    await db.prepare(
-      "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, 'user', NULL, 0, 'pending_verification', ?, ?)"
-    ).bind(userId, email, alias, phone, storeName, passwordHash, now, now).run();
-
-    await db.prepare(
-      "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES (?, ?, ?, ?, 'tenant_owner', 'active', 'self_register', ?)"
-    ).bind(crypto.randomUUID(), userId, storeId, storeName, now).run();
+    const baseRegParams = {
+      userId,
+      email,
+      alias,
+      phone,
+      storeName,
+      passwordHash,
+      emailVerifiedAt: null,
+      status: "pending_verification",
+      invitedBy: "self_register",
+      now,
+    };
+    const created = hasExplicitSlug
+      ? await createSelfServeUserAndOwnerStoreAtomic(db, { ...baseRegParams, storeId: rawSlug }, RESERVED_REGISTER_STORE_IDS)
+      : await createSelfServeWithAutoRetry(db, baseRegParams, RESERVED_REGISTER_STORE_IDS);
+    if (!created?.ok) {
+      return errorResponse(
+        created?.status || 409,
+        created?.code || "STORE_SLUG_TAKEN",
+        created?.error || "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác."
+      );
+    }
+    const storeId = created.storeId;
 
     const { rawToken, expiresAt } = await issueAuthToken(db, {
       purpose: "verify_email",

@@ -2,13 +2,19 @@ import {createSqliteD1Adapter} from './sqlite-d1-adapter.mjs';
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import vm from "node:vm";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(process.argv[2] || process.cwd());
-const worker = (await import(pathToFileURL(join(ROOT, "worker/index.js")))).default;
+const workerMod = await import(pathToFileURL(join(ROOT, "worker/index.js")));
+const worker = workerMod.default;
+const { OWNED_STORE_ID_TABLES, EXCLUDED_STORE_ID_TABLES, createSelfServeWithAutoRetry } = await import(
+  pathToFileURL(join(ROOT, "worker/shared/register-store-guard.js"))
+);
 
 const db = new DatabaseSync(":memory:");
 db.exec("PRAGMA foreign_keys = ON;");
@@ -2830,6 +2836,393 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
   for (const r of bookBurst429) assertPubRetryAfter(r, 900);
   assert.equal(db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE tenant_id = 'aurasleep-demo'").get().c, bookCntBurst + 5);
   assert.equal(db.prepare("SELECT COUNT(*) AS c FROM deals WHERE tenant_id = 'aurasleep-demo'").get().c, dealCntBurst + 5);
+}
+
+// =========================================================================
+// REGISTER-STORE-CLAIM-GUARD: Prevent self-serve registration from hijacking
+// existing / legacy / sample store_ids, with atomic db.batch rollback
+// =========================================================================
+{
+  const regIp = (n) => `198.51.100.${n}`;
+  const strongPwd = "GuardPass!2026";
+  const countUsers = () => db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
+  const countMems = () => db.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c;
+  const countOutbox = (toEmail) => db.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox WHERE to_email = ?").get(toEmail).c;
+
+  // 1. Fresh storeSlug registration succeeds (201)
+  const rFresh = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(10),
+    body: {
+      email: "owner1.guard@example.com",
+      password: strongPwd,
+      alias: "Owner One",
+      storeName: "Guard Fresh Shop",
+      storeSlug: "guard-fresh-shop",
+    },
+  });
+  assert.equal(rFresh.status, 201, "Fresh storeSlug registration must return 201");
+  const dFresh = await rFresh.json();
+  assert.equal(dFresh.storeId, "guard-fresh-shop");
+  assert.equal(countOutbox("owner1.guard@example.com"), 1);
+
+  // 2. Duplicate exact storeSlug -> 409 STORE_SLUG_TAKEN, 0 new users, 0 new memberships, 0 email
+  const uBeforeDup = countUsers();
+  const mBeforeDup = countMems();
+  const rDup = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(11),
+    body: {
+      email: "attacker1.guard@example.com",
+      password: strongPwd,
+      alias: "Attacker One",
+      storeName: "Hijack Shop",
+      storeSlug: "guard-fresh-shop",
+    },
+  });
+  assert.equal(rDup.status, 409, "Duplicate storeSlug must return 409");
+  assert.equal((await rDup.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeDup, "Rejected duplicate storeSlug must not leave orphan user");
+  assert.equal(countMems(), mBeforeDup, "Rejected duplicate storeSlug must not insert membership");
+  assert.equal(countOutbox("attacker1.guard@example.com"), 0, "Rejected duplicate must not send verification email");
+
+  // 3. Case-variant storeSlug -> 409 STORE_SLUG_TAKEN, 0 new users/memberships
+  const rCase = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(12),
+    body: {
+      email: "attacker2.guard@example.com",
+      password: strongPwd,
+      alias: "Attacker Two",
+      storeName: "Hijack Case",
+      storeSlug: "Guard-Fresh-Shop",
+    },
+  });
+  assert.equal(rCase.status, 409, "Case-variant storeSlug must return 409");
+  assert.equal((await rCase.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeDup);
+  assert.equal(countMems(), mBeforeDup);
+
+  // 4. Existing store_id with ANY role/status (e.g. revoked sales_agent) -> 409 STORE_SLUG_TAKEN
+  db.prepare(
+    "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
+    "VALUES ('mem-revoked-guard', 'usr-revoked-guard', 'Taken-Revoked-Shop', 'Revoked Shop', 'sales_agent', 'revoked', 'seed', '2026-12-23T00:00:00Z')"
+  ).run();
+  const uBeforeRev = countUsers();
+  const mBeforeRev = countMems();
+  const rRev = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(13),
+    body: {
+      email: "attacker3.guard@example.com",
+      password: strongPwd,
+      alias: "Attacker Three",
+      storeName: "Claim Revoked",
+      storeSlug: "taken-revoked-shop",
+    },
+  });
+  assert.equal(rRev.status, 409, "storeSlug matching revoked/non-owner membership must return 409");
+  assert.equal((await rRev.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeRev);
+  assert.equal(countMems(), mBeforeRev);
+
+  // 5. Legacy compat, ACCOUNT_DEFS & LEGACY_PRO_FIXTURE_TENANTS reserved storeIds -> 409 STORE_SLUG_TAKEN (never silent fallback)
+  for (const [idx, reservedSlug] of ["shophongto", "ShopHongTo", "thao-rita", "mocvi-farm", "aurasleep-demo", "bestsell-platform", "lan-anh-realty", "Lan-Anh-Realty"].entries()) {
+    const uPre = countUsers();
+    const mPre = countMems();
+    const rRes = await req("/api/auth/register", {
+      method: "POST",
+      ip: regIp(20 + idx),
+      body: {
+        email: `attacker.res.${idx}@example.com`,
+        password: strongPwd,
+        alias: "Attacker Reserved",
+        storeName: "Hijack Reserved",
+        storeSlug: reservedSlug,
+      },
+    });
+    assert.equal(rRes.status, 409, `Reserved/legacy storeSlug '${reservedSlug}' must return 409`);
+    assert.equal((await rRes.json()).code, "STORE_SLUG_TAKEN");
+    assert.equal(countUsers(), uPre);
+    assert.equal(countMems(), mPre);
+  }
+
+  // 6a. Concurrent race (Promise.all) for same new storeSlug -> exactly one 201 and one 409, 1 user & 1 membership
+  const uBeforeConc = countUsers();
+  const mBeforeConc = countMems();
+  const [c1, c2] = await Promise.all([
+    req("/api/auth/register", {
+      method: "POST",
+      ip: regIp(30),
+      body: { email: "race1.guard@example.com", password: strongPwd, alias: "Race 1", storeName: "Race Shop", storeSlug: "concurrent-race-shop" },
+    }),
+    req("/api/auth/register", {
+      method: "POST",
+      ip: regIp(31),
+      body: { email: "race2.guard@example.com", password: strongPwd, alias: "Race 2", storeName: "Race Shop", storeSlug: "concurrent-race-shop" },
+    }),
+  ]);
+  const concStatuses = [c1.status, c2.status].sort((a, b) => a - b);
+  assert.deepEqual(concStatuses, [201, 409], "Concurrent register for same storeSlug must yield exactly one 201 and one 409");
+  assert.equal(countUsers(), uBeforeConc + 1, "Concurrent register must create exactly 1 user");
+  assert.equal(countMems(), mBeforeConc + 1, "Concurrent register must create exactly 1 membership");
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM store_memberships WHERE LOWER(store_id) = 'concurrent-race-shop'").get().c, 1);
+
+  // 6b. Pre-batch TOCTOU race simulation: competing row inserted AFTER pre-check, right BEFORE db.batch -> atomic rollback (0 orphan users, 409)
+  db.prepare(
+    "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
+    "VALUES ('usr-toctou-winner', 'toctou.winner@example.com', 'Winner', '', 'Winner Shop', 'x', 'user', NULL, 0, 'pending_verification', '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z')"
+  ).run();
+  const uBeforeRace = countUsers();
+  const mBeforeRace = countMems();
+  let injectedRace = false;
+  const raceDb = {
+    prepare: (...args) => env.DB.prepare(...args),
+    async batch(stmts) {
+      if (!injectedRace && stmts.length === 4) {
+        injectedRace = true;
+        db.prepare(
+          "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
+          "VALUES ('mem-toctou-winner', 'usr-toctou-winner', 'toctou-race-shop', 'Winner Shop', 'tenant_owner', 'active', 'self_register', '2026-12-23T00:00:00Z')"
+        ).run();
+      }
+      return await env.DB.batch(stmts);
+    },
+  };
+  const rToctou = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(32),
+    body: {
+      email: "toctou.loser@example.com",
+      password: strongPwd,
+      alias: "Loser",
+      storeName: "Loser Shop",
+      storeSlug: "toctou-race-shop",
+    },
+    envOverride: { DB: raceDb },
+  });
+  assert.equal(rToctou.status, 409, "TOCTOU pre-batch race must roll back and return 409");
+  assert.equal((await rToctou.json()).code, "STORE_SLUG_TAKEN");
+  assert.equal(countUsers(), uBeforeRace, "TOCTOU race rollback must leave 0 orphan users");
+  assert.equal(countMems(), mBeforeRace + 1, "TOCTOU race must contain only the winner membership");
+  assert.equal(countOutbox("toctou.loser@example.com"), 0, "TOCTOU loser must not receive verification email");
+
+  // 7. Auto-generated store-<8> (no storeSlug supplied) -> 201
+  const rAuto = await req("/api/auth/register", {
+    method: "POST",
+    ip: regIp(33),
+    body: { email: "autogen.guard@example.com", password: strongPwd, alias: "Auto Owner", storeName: "Auto Shop" },
+  });
+  assert.equal(rAuto.status, 201, "Auto-generated storeSlug registration must return 201");
+  const dAuto = await rAuto.json();
+  assert.match(dAuto.storeId, /^store-[a-f0-9]{8}$/);
+
+  // 8. Round 2: Isolated empty DB checks — lan-anh-realty + EVERY SINGLE ONE of the 26 durable business tables + forced 0-row insert rollback
+  {
+    const mkIsoDb = () => {
+      const d = new DatabaseSync(":memory:");
+      d.exec("PRAGMA foreign_keys = ON;");
+      for (const { tag } of journal.entries) {
+        d.exec(readFileSync(join(drizzleDir, tag + ".sql"), "utf8"));
+      }
+      return d;
+    };
+    const isoReg = async (isoDb, ip, email, storeSlug, dbWrapper = null) => {
+      const adapter = dbWrapper || createSqliteD1Adapter(isoDb);
+      return await worker.fetch(new Request(`${ORIGIN}/api/auth/register`, {
+        method: "POST",
+        headers: { Origin: ORIGIN, "Content-Type": "application/json", "User-Agent": "GuardR2/1.0" },
+        body: JSON.stringify({ email, password: strongPwd, alias: "R2 Tester", storeName: "R2 Shop", storeSlug }),
+      }), { ...env, DB: adapter, __LOCAL_TEST_CLIENT_IP_RESOLVER: () => ip }, {});
+    };
+
+    // 8a. lan-anh-realty on completely empty DB -> 409, 0 users, 0 memberships, 0 emails
+    const emptyDb = mkIsoDb();
+    const rLanAnh = await isoReg(emptyDb, regIp(40), "lananh.claim@example.com", "lan-anh-realty");
+    assert.equal(rLanAnh.status, 409, "lan-anh-realty on empty DB must return 409");
+    assert.equal((await rLanAnh.json()).code, "STORE_SLUG_TAKEN");
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0);
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, 0);
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0);
+
+    // 8b. Forced 0-row insert inside batch -> verifyInsertedStmt aborts transaction, 0 orphan users
+    const baseAdapter = createSqliteD1Adapter(emptyDb);
+    const forcedZeroDb = {
+      prepare: (...args) => baseAdapter.prepare(...args),
+      async batch(stmts) {
+        if (stmts.length === 4) {
+          const noopGuard = baseAdapter.prepare("SELECT 1");
+          const zeroMemInsert = baseAdapter.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) SELECT 'x','x','x','x','tenant_owner','active','x','x' WHERE 1 = 0");
+          return await baseAdapter.batch([noopGuard, stmts[1], zeroMemInsert, stmts[3]]);
+        }
+        return await baseAdapter.batch(stmts);
+      },
+    };
+    const rForcedZero = await isoReg(emptyDb, regIp(41), "forced.zero@example.com", "forced-zero-shop", forcedZeroDb);
+    assert.equal(rForcedZero.status, 409, "Forced 0-row membership insert must abort batch and return 409");
+    assert.equal((await rForcedZero.json()).code, "STORE_SLUG_TAKEN");
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0, "Forced 0-row abort must leave 0 orphan users");
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, 0);
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0);
+    emptyDb.close();
+
+    // 8c. Per-table isolation test for ALL 26 durable business tables (each tested with 0 store_memberships for the target slug)
+    const ts = "2026-12-23T00:00:00.000Z";
+    const seedFkParents = (d) => {
+      d.prepare("INSERT INTO re_projects (store_id, slug, draft_json, updated_at, project_id, site_id) VALUES ('fk-parent-other', 'parent-slug', '{}', ?, 'pid-parent-01', 'sid-parent-01')").run(ts);
+      d.prepare("INSERT INTO deals (id, tenant_id, project_id, customer_name, created_at, updated_at) VALUES ('deal-parent-01', 'fk-parent-other', 'pid-parent-01', 'Parent', ?, ?)").run(ts, ts);
+      d.prepare("INSERT INTO media_assets (id, tenant_id, title, mime_type, size_bytes, data_base64, created_by, created_at) VALUES ('media-parent-01', 'fk-parent-other', 'Parent', 'image/png', 4, 'AAAA', 'sys', ?)").run(ts);
+      d.prepare("INSERT INTO glp_pages (id, store_id, slug, title, theme_id, draft_json, updated_at) VALUES ('glp-parent-01', 'fk-parent-other', 'p-slug', 'Parent', 't1', '{}', ?)").run(ts);
+    };
+    const tableSeeders = [
+      ["store_memberships", (d, sid) => d.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES ('m1','u-ext',?,'S','sales_agent','revoked','s',?)").run(sid, ts)],
+      ["site_domains", (d, sid) => d.prepare("INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, created_at, updated_at) VALUES ('d1.bestsell.vn','site-1',?,'tok','pending','pending',0,?,?,?)").run(sid, ts, ts, ts)],
+      ["reserved_subdomains", (d, sid) => d.prepare("INSERT INTO reserved_subdomains (label, category, assigned_tenant_id, updated_by, updated_at) VALUES ('res-lbl', 'premium', ?, 'sys', ?)").run(sid, ts)],
+      ["tenant_entitlements", (d, sid) => d.prepare("INSERT INTO tenant_entitlements (tenant_id, updated_at) VALUES (?, ?)").run(sid, ts)],
+      ["plan_credit_periods", (d, sid) => d.prepare("INSERT INTO plan_credit_periods (tenant_id, period_ym, granted_allowance) VALUES (?, '2026-12', 100)").run(sid)],
+      ["billing_invoices", (d, sid) => d.prepare("INSERT INTO billing_invoices (id, tenant_id, user_email, amount_vnd, transfer_code, qr_url, created_at, updated_at) VALUES ('inv1',?,'a@b.vn',1000,'TC1','https://qr',?,?)").run(sid, ts, ts)],
+      ["tenant_credit_balances", (d, sid) => d.prepare("INSERT INTO tenant_credit_balances (tenant_id, updated_at) VALUES (?, ?)").run(sid, ts)],
+      ["tenant_store_settings", (d, sid) => d.prepare("INSERT INTO tenant_store_settings (store_id, store_name, updated_at) VALUES (?, 'S', ?)").run(sid, ts)],
+      ["tenant_categories", (d, sid) => d.prepare("INSERT INTO tenant_categories (id, store_id, name, slug, created_at, updated_at) VALUES ('c1',?,'Cat','cat',?,?)").run(sid, ts, ts)],
+      ["tenant_products", (d, sid) => d.prepare("INSERT INTO tenant_products (id, store_id, name, slug, created_at, updated_at) VALUES ('p1',?,'Prod','prod',?,?)").run(sid, ts, ts)],
+      ["inventory_ledgers", (d, sid) => d.prepare("INSERT INTO inventory_ledgers (id, store_id, sku, qty_change, running_stock, created_at) VALUES ('il1',?,'SKU1',1,1,?)").run(sid, ts)],
+      ["tenant_payment_settings", (d, sid) => d.prepare("INSERT INTO tenant_payment_settings (store_id, updated_at) VALUES (?, ?)").run(sid, ts)],
+      ["staging_orders", (d, sid) => d.prepare("INSERT INTO staging_orders (id, order_code, store_id, store_name, total_vnd, total_qty, items_json, customer_name, customer_phone, created_at) VALUES (1,'OC1',?,'S',1000,1,'[]','C','090',?)").run(sid, ts)],
+      ["staging_order_payment_snapshots", (d, sid) => d.prepare("INSERT INTO staging_order_payment_snapshots (order_code, store_id, payment_method, created_at) VALUES ('OC1',?,'COD',?)").run(sid, ts)],
+      ["staging_studio_pages", (d, sid) => d.prepare("INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at) VALUES (?,'home','draft','[]',?)").run(sid, ts)],
+      ["staging_studio_backups", (d, sid) => d.prepare("INSERT INTO staging_studio_backups (id, store_id, page_key, trigger_type, label, blocks_json, created_at) VALUES ('bk1',?,'home','manual','L','[]',?)").run(sid, ts)],
+      ["re_projects", (d, sid) => d.prepare("INSERT INTO re_projects (store_id, slug, draft_json, updated_at) VALUES (?,'re-s','{}',?)").run(sid, ts)],
+      ["re_leads", (d, sid) => {
+        // re_leads FK requires (store_id, slug) in re_projects; temporarily disable FK so ONLY re_leads owns sid!
+        d.exec("PRAGMA foreign_keys = OFF;");
+        d.prepare("INSERT INTO re_leads (id, store_id, slug, name, phone, created_at) VALUES ('rl1',?,'re-s','N','090',?)").run(sid, ts);
+        d.exec("PRAGMA foreign_keys = ON;");
+      }],
+      ["deals", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO deals (id, tenant_id, project_id, customer_name, created_at, updated_at) VALUES ('d1',?,'pid-parent-01','C',?,?)").run(sid, ts, ts); }],
+      ["quotes", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO quotes (id, deal_id, tenant_id, version, price_vnd, public_token, created_at) VALUES ('q1','deal-parent-01',?,1,1000,'tok1',?)").run(sid, ts); }],
+      ["bookings", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO bookings (id, deal_id, tenant_id, project_id, scheduled_at, location, created_at, updated_at) VALUES ('b1','deal-parent-01',?,'pid-parent-01',?,'Loc',?,?)").run(sid, ts, ts, ts); }],
+      ["media_assets", (d, sid) => d.prepare("INSERT INTO media_assets (id, tenant_id, title, mime_type, size_bytes, data_base64, created_by, created_at) VALUES ('m1',?,'T','image/png',4,'AAAA','sys',?)").run(sid, ts)],
+      ["media_asset_rights", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO media_asset_rights (media_id, store_id, updated_at) VALUES ('media-parent-01',?,?)").run(sid, ts); }],
+      ["tenant_routing_settings", (d, sid) => d.prepare("INSERT INTO tenant_routing_settings (tenant_id, updated_at) VALUES (?,?)").run(sid, ts)],
+      ["glp_pages", (d, sid) => d.prepare("INSERT INTO glp_pages (id, store_id, slug, title, theme_id, draft_json, updated_at) VALUES ('gp1',?,'s','T','th','{}',?)").run(sid, ts)],
+      ["glp_page_locales", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO glp_page_locales (page_id, store_id, locale, updated_at) VALUES ('glp-parent-01',?,'en',?)").run(sid, ts); }],
+      ["glp_page_versions", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO glp_page_versions (id, page_id, store_id, version_num, action_type, snapshot_json, created_at) VALUES ('gv1','glp-parent-01',?,1,'save','{}',?)").run(sid, ts); }],
+    ];
+    for (let i = 0; i < tableSeeders.length; i++) {
+      const [tblName, seedFn] = tableSeeders[i];
+      const slug = `iso-tbl-${i}-shop`;
+      const iso = mkIsoDb();
+      seedFn(iso, slug.toUpperCase()); // seed uppercase to also prove case-insensitive matching
+      const memBefore = iso.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c;
+      const rTbl = await isoReg(iso, regIp(50 + i), `claim.${i}@example.com`, slug);
+      assert.equal(rTbl.status, 409, `Table '${tblName}' row must block register with 409`);
+      assert.equal((await rTbl.json()).code, "STORE_SLUG_TAKEN", `Table '${tblName}' must return STORE_SLUG_TAKEN`);
+      assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0, `Table '${tblName}' block must leave 0 users`);
+      assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, memBefore, `Table '${tblName}' block must add 0 memberships`);
+      assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0, `Table '${tblName}' block must send 0 emails`);
+      iso.close();
+    }
+
+    // 8d. Unassigned reserved_subdomains (assigned_tenant_id = NULL) must NOT block registration
+    const unassDb = mkIsoDb();
+    unassDb.prepare("INSERT INTO reserved_subdomains (label, category, assigned_tenant_id, updated_by, updated_at) VALUES ('unassigned-lbl', 'premium', NULL, 'sys', ?)").run(ts);
+    const rUnass = await isoReg(unassDb, regIp(80), "unass.ok@example.com", "unassigned-lbl");
+    assert.equal(rUnass.status, 201, "Unassigned reserved_subdomains (assigned_tenant_id IS NULL) must not block register");
+    unassDb.close();
+
+    // 8e. Forced auto-generated collision retry against reserved_subdomains.assigned_tenant_id (both email & Google via shared helper)
+    const retryDb = mkIsoDb();
+    retryDb.prepare("INSERT INTO reserved_subdomains (label, category, assigned_tenant_id, updated_by, updated_at) VALUES ('vip-lbl', 'premium', 'STORE-COLLID01', 'sys', ?)").run(ts);
+    const retryAdapter = createSqliteD1Adapter(retryDb);
+    const resEmailRetry = await createSelfServeWithAutoRetry(
+      retryAdapter,
+      { userId: "usr-retry-email-1", email: "retry.email@example.com", alias: "E", phone: "", storeName: "S", passwordHash: "h", emailVerifiedAt: null, status: "pending_verification", invitedBy: "self_register", now: ts },
+      null,
+      (attempt) => (attempt === 0 ? "store-collid01" : "store-emailok1")
+    );
+    assert.equal(resEmailRetry.ok, true);
+    assert.equal(resEmailRetry.storeId, "store-emailok1");
+    const resGoogleRetry = await createSelfServeWithAutoRetry(
+      retryAdapter,
+      { userId: "usr-retry-google-1", email: "retry.google@example.com", alias: "G", phone: "", storeName: "S", passwordHash: "google_oauth_only", emailVerifiedAt: ts, status: "active", invitedBy: "google_oauth", now: ts },
+      null,
+      (attempt) => (attempt === 0 ? "store-collid01" : "store-googlok1")
+    );
+    assert.equal(resGoogleRetry.ok, true);
+    assert.equal(resGoogleRetry.storeId, "store-googlok1");
+    assert.equal(retryDb.prepare("SELECT COUNT(*) AS c FROM store_memberships WHERE LOWER(store_id) = 'store-collid01'").get().c, 0);
+    retryDb.close();
+
+    // 8f. Missing table in guard list -> 503 generic message, no internal error leak, 0 users/memberships/emails
+    const brokenTblDb = mkIsoDb();
+    brokenTblDb.exec("DROP TABLE glp_page_versions; DROP TABLE glp_page_locales; DROP TABLE glp_pages;");
+    const rBroken = await isoReg(brokenTblDb, regIp(81), "broken.tbl@example.com", "fresh-broken-shop");
+    assert.equal(rBroken.status, 503, "Missing table in guard list must fail closed with 503");
+    const dBroken = await rBroken.json();
+    assert.equal(dBroken.code, "STORE_CLAIM_CHECK_UNAVAILABLE");
+    assert.equal(dBroken.error, "Hệ thống đang bận, vui lòng thử lại sau.");
+    assert.ok(!JSON.stringify(dBroken).includes("glp_pages") && !JSON.stringify(dBroken).includes("no such table"));
+    assert.equal(brokenTblDb.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0);
+    assert.equal(brokenTblDb.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, 0);
+    assert.equal(brokenTblDb.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0);
+    brokenTblDb.close();
+
+    // 8g. Static schema-vs-list audit (all drizzle/*.sql) + negative case for unlisted fake table
+    const auditSchemaCoverage = (extraSql = null) => {
+      const sDb = mkIsoDb();
+      if (extraSql) sDb.exec(extraSql);
+      const ownedSet = new Set(OWNED_STORE_ID_TABLES.map(([t, c]) => `${t}.${c}`));
+      const excludedSet = new Set(EXCLUDED_STORE_ID_TABLES.map(([t, c, reason]) => {
+        assert.ok(reason && reason.length > 5, `Excluded entry ${t}.${c} must have a reason`);
+        return `${t}.${c}`;
+      }));
+      const tables = sDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name);
+      const unlisted = [];
+      for (const t of tables) {
+        for (const col of sDb.prepare(`PRAGMA table_info(${t})`).all()) {
+          if (/^(store_id|tenant_id)$|_(store_id|tenant_id)$/i.test(col.name)) {
+            const key = `${t}.${col.name}`;
+            if (!ownedSet.has(key) && !excludedSet.has(key)) unlisted.push(key);
+          }
+        }
+      }
+      sDb.close();
+      return unlisted;
+    };
+    assert.deepEqual(auditSchemaCoverage(), [], "Every store_id/tenant_id/*_store_id/*_tenant_id column in drizzle/*.sql must be in OWNED or EXCLUDED");
+    assert.deepEqual(
+      auditSchemaCoverage("CREATE TABLE fake_unlisted_biz (id TEXT PRIMARY KEY, custom_tenant_id TEXT NOT NULL);"),
+      ["fake_unlisted_biz.custom_tenant_id"],
+      "Negative schema audit must flag unlisted fake table column"
+    );
+
+    // 8h. Read-only preflight script test on fake SQLite file (aggregate counts only, zero PII/storeId leak)
+    const tmpPreflightPath = join(tmpdir(), `bestsell-preflight-test-${Date.now()}.sqlite`);
+    try {
+      const pDb = new DatabaseSync(tmpPreflightPath);
+      pDb.exec("PRAGMA foreign_keys = ON;");
+      for (const { tag } of journal.entries) {
+        pDb.exec(readFileSync(join(drizzleDir, tag + ".sql"), "utf8"));
+      }
+      pDb.prepare("INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, status, created_at, updated_at) VALUES ('u1','secret1@example.com','A','','S','x','user','active',?,?), ('u2','secret2@example.com','B','','S','x','user','active',?,?)").run(ts, ts, ts, ts);
+      pDb.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES ('m1','u1','secret-multi-shop','S','tenant_owner','active','s',?), ('m2','u2','SECRET-MULTI-SHOP','S','tenant_owner','active','s',?)").run(ts, ts);
+      pDb.prepare("INSERT INTO tenant_products (id, store_id, name, slug, created_at, updated_at) VALUES ('p1','secret-orphan-shop','P','p',?,?)").run(ts, ts);
+      pDb.prepare("INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, created_at, updated_at) VALUES ('shophongto.bestsell.vn','shop-shophongto','shophongto','bestsell-managed-subdomain','verified','active',1,?,?,?)").run(ts, ts, ts);
+      pDb.close();
+      const out = execFileSync(process.execPath, [join(ROOT, "scripts/preflight-register-guard.mjs"), tmpPreflightPath], { encoding: "utf8" });
+      assert.ok(out.includes(`CHECK_A_SCHEMA_PAIRS=PASS (${OWNED_STORE_ID_TABLES.length}/${OWNED_STORE_ID_TABLES.length})`));
+      assert.ok(out.includes("CHECK_B_COMBINED_PREPARE=PASS"));
+      assert.ok(out.includes("CHECK_C_MULTI_ACTIVE_OWNER_STORES=1"));
+      assert.ok(out.includes("CHECK_D_STORES_WITHOUT_ACTIVE_OWNER=2")); // secret-orphan-shop + shophongto
+      assert.ok(out.includes("CHECK_E_LEGACY_SITE_DOMAINS_COUNT=1"));
+      assert.ok(out.includes("CHECK_E_LEGACY_RESERVED_SUBDOMAINS_COUNT=0"));
+      for (const secret of ["secret-multi-shop", "secret-orphan-shop", "secret1@example.com", "shophongto"]) {
+        assert.ok(!out.toLowerCase().includes(secret), `Preflight output must never leak '${secret}'`);
+      }
+    } finally {
+      try { unlinkSync(tmpPreflightPath); } catch {}
+    }
+  }
 }
 
 console.log("PASS: ALL BESTSELL V2 P0 + P0.2 + P1 + P2 + GROWTH PACK + AUDIT V1 + AUD-002/002B + AUD-003 + AUD-001/001B + AUD-004A + GATE + AUD-004B TESTS PASSED");
