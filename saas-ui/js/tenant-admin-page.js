@@ -168,6 +168,10 @@
             if (!u?.storeId) {
                 ++staffRequest;
                 ++paymentRequest;
+                ++subdomainRequest;
+                subdomainState = null;
+                activeAuthUser = null;
+                renderShopSubdomainGuest();
                 document.getElementById('tenantStaffBody').replaceChildren();
                 document.getElementById('staffStoreSubtitle').textContent = '';
                 document.getElementById('liveStaffInviteBox').style.display = 'none';
@@ -201,11 +205,255 @@
                         </div>
                     `;
                 }
+                activeAuthUser = u;
+                loadShopSubdomain();
                 loadLiveStoreStaff();
                 loadTenantPaymentSettings();
                 loadTenantIndustrySetting();
             }
         });
+
+        let subdomainRequest = 0;
+        let subdomainState = null;
+        let activeAuthUser = null;
+        let pendingSubdomainLabel = '';
+
+        const SUBDOMAIN_ERROR_MESSAGES = {
+            INVALID_SUBDOMAIN: 'Tên miền phụ chỉ gồm chữ thường a-z, số 0-9 và dấu gạch ngang ở giữa (1–63 ký tự).',
+            RESERVED_SUBDOMAIN: 'Tên miền phụ này đang được giữ riêng cho hệ thống. Vui lòng chọn tên khác.',
+            SUBDOMAIN_UNAVAILABLE: 'Tên miền phụ này không khả dụng. Vui lòng chọn tên khác.',
+            SUBDOMAIN_IN_USE: 'Tên miền phụ này đã có cửa hàng sử dụng. Vui lòng chọn tên khác.',
+            SUBDOMAIN_LOCKED: 'Tên miền phụ không đổi được sau khi chọn.',
+            SUBDOMAIN_QUOTA: 'Cửa hàng đã dùng hết số lượng tên miền phụ của gói hiện tại.',
+            TRIAL_EXPIRED: 'Gói trải nghiệm đã hết hạn. Vui lòng gia hạn để chọn tên miền phụ.',
+            PLAN_EXPIRED: 'Gói đã hết thời gian gia hạn. Vui lòng gia hạn để chọn tên miền phụ.',
+            OWNERSHIP_AMBIGUOUS: 'Cửa hàng có nhiều hơn một chủ sở hữu đang hoạt động. Vui lòng liên hệ hỗ trợ.',
+            OWNER_REQUIRED: 'Chỉ chủ cửa hàng mới có quyền chọn tên miền phụ.',
+            STORE_CONTEXT_REQUIRED: 'Cửa hàng đang mở đã thay đổi. Vui lòng tải lại trang.',
+            STORE_CONTEXT_CHANGED: 'Cửa hàng đang mở đã thay đổi. Vui lòng tải lại trang.',
+            STORE_ID_UNSUPPORTED: 'Mã cửa hàng này chưa hỗ trợ tên miền phụ. Vui lòng liên hệ hỗ trợ.',
+            SUBDOMAIN_CLAIMS_PAUSED: 'Tính năng chọn tên miền phụ tạm thời chưa mở.',
+            SUBDOMAIN_STATE_INVALID: 'Trạng thái tên miền phụ của cửa hàng cần kiểm tra. Vui lòng liên hệ hỗ trợ.',
+            UNAUTHENTICATED: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        };
+
+        function mapSubdomainError(code) {
+            return SUBDOMAIN_ERROR_MESSAGES[code] || 'Hệ thống tạm thời gián đoạn. Vui lòng thử lại sau.';
+        }
+
+        function setShopSubdomainMsg(text, kind) {
+            const msgEl = document.getElementById('shopSubdomainMsg');
+            if (!msgEl) return;
+            msgEl.textContent = text || '';
+            msgEl.style.color = kind === 'ok' ? '#065f46' : kind === 'err' ? '#991b1b' : '';
+        }
+
+        function hideShopSubdomainConfirm() {
+            pendingSubdomainLabel = '';
+            const box = document.getElementById('shopSubdomainConfirmBox');
+            if (box) box.style.display = 'none';
+        }
+
+        function renderShopSubdomainGuest() {
+            const ctxEl = document.getElementById('shopSubdomainStoreContext');
+            const pillEl = document.getElementById('shopSubdomainStatusPill');
+            const bodyEl = document.getElementById('shopSubdomainBody');
+            hideShopSubdomainConfirm();
+            setShopSubdomainMsg('', '');
+            if (ctxEl) ctxEl.textContent = '';
+            if (pillEl) pillEl.style.display = 'none';
+            if (bodyEl) bodyEl.innerHTML = '<span class="muted-text">Đăng nhập bằng tài khoản chủ cửa hàng để xem địa chỉ cửa hàng.</span>';
+        }
+
+        function renderShopSubdomainState(data) {
+            const ctxEl = document.getElementById('shopSubdomainStoreContext');
+            const pillEl = document.getElementById('shopSubdomainStatusPill');
+            const bodyEl = document.getElementById('shopSubdomainBody');
+            if (!bodyEl) return;
+            hideShopSubdomainConfirm();
+
+            const displayedStoreId = String(activeAuthUser?.storeId || '').trim().toLowerCase();
+            const serverStoreId = String(data?.storeId || '').trim().toLowerCase();
+            const storeName = data?.storeName || activeAuthUser?.storeName || serverStoreId;
+
+            if (ctxEl) {
+                ctxEl.textContent = serverStoreId ? `Cửa hàng hiện tại: ${storeName} (${serverStoreId})` : '';
+            }
+
+            if (displayedStoreId && serverStoreId && displayedStoreId !== serverStoreId) {
+                if (pillEl) {
+                    pillEl.textContent = 'Cần tải lại';
+                    pillEl.className = 'pill pill-neutral';
+                    pillEl.style.display = 'inline-flex';
+                }
+                bodyEl.innerHTML = '<div class="muted-text">Cửa hàng đang mở đã thay đổi. Vui lòng tải lại trang trước khi thao tác.</div>';
+                return;
+            }
+
+            if (data.host) {
+                if (pillEl) {
+                    pillEl.textContent = 'Đã cố định';
+                    pillEl.className = 'pill pill-live';
+                    pillEl.style.display = 'inline-flex';
+                }
+                const safeHost = escapeOrderHtml(data.host);
+                bodyEl.innerHTML = `
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <a href="https://${safeHost}/" target="_blank" rel="noopener noreferrer" class="mono" style="font-weight:700;color:#1d4ed8;text-decoration:underline;">${safeHost}</a>
+                        <span class="muted-text" style="font-size:0.78rem;">Tên miền phụ đã gắn cố định cho cửa hàng này.</span>
+                    </div>
+                `;
+                return;
+            }
+
+            if (data.unsupported) {
+                if (pillEl) {
+                    pillEl.textContent = 'Chưa hỗ trợ';
+                    pillEl.className = 'pill pill-neutral';
+                    pillEl.style.display = 'inline-flex';
+                }
+                bodyEl.innerHTML = '<div class="muted-text">Mã cửa hàng này chưa hỗ trợ tên miền phụ. Vui lòng liên hệ hỗ trợ.</div>';
+                return;
+            }
+
+            if (!data.claimsOpen) {
+                if (pillEl) {
+                    pillEl.textContent = 'Sắp mở';
+                    pillEl.className = 'pill pill-neutral';
+                    pillEl.style.display = 'inline-flex';
+                }
+                bodyEl.innerHTML = '<div class="muted-text">Sắp mở. Bạn sẽ sớm có thể chọn địa chỉ dạng ten-cua-hang.bestsell.vn cho cửa hàng.</div>';
+                return;
+            }
+
+            if (pillEl) {
+                pillEl.textContent = `Đã dùng ${Number(data.used || 0)}/${Number(data.allowed || 1)}`;
+                pillEl.className = 'pill pill-proto';
+                pillEl.style.display = 'inline-flex';
+            }
+            const prefill = escapeOrderHtml(data.suggestion || '');
+            bodyEl.innerHTML = `
+                <form id="shopSubdomainForm" style="display:flex;flex-direction:column;gap:8px;">
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;flex:1 1 240px;max-width:420px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-surface);overflow:hidden;">
+                            <input type="text" id="shopSubdomainInput" class="input" value="${prefill}" placeholder="ten-cua-hang" autocomplete="off" spellcheck="false" aria-label="Nhãn tên miền phụ" style="border:0;border-radius:0;flex:1;min-width:120px;">
+                            <span class="mono muted-text" style="padding:0 10px;font-size:0.84rem;background:var(--bg-subtle);border-left:1px solid var(--border-color);line-height:38px;white-space:nowrap;">.bestsell.vn</span>
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-sm" id="btnPrepareShopSubdomain">Chọn địa chỉ</button>
+                    </div>
+                    <div class="muted-text" style="font-size:0.78rem;">Tên này không đổi được sau khi chọn.</div>
+                </form>
+            `;
+            document.getElementById('shopSubdomainForm')?.addEventListener('submit', prepareShopSubdomainConfirm);
+        }
+
+        async function loadShopSubdomain() {
+            const reqId = ++subdomainRequest;
+            const ctxEl = document.getElementById('shopSubdomainStoreContext');
+            const pillEl = document.getElementById('shopSubdomainStatusPill');
+            const bodyEl = document.getElementById('shopSubdomainBody');
+            if (!bodyEl) return;
+            hideShopSubdomainConfirm();
+            setShopSubdomainMsg('', '');
+            if (activeAuthUser?.role && activeAuthUser.role !== 'tenant_owner') {
+                if (ctxEl) ctxEl.textContent = `Cửa hàng hiện tại: ${activeAuthUser.storeName || activeAuthUser.storeId} (${activeAuthUser.storeId})`;
+                if (pillEl) pillEl.style.display = 'none';
+                bodyEl.innerHTML = '<div class="muted-text">Chỉ chủ cửa hàng mới có quyền chọn tên miền phụ.</div>';
+                return;
+            }
+            try {
+                const res = await fetch('/api/tenant/shop-subdomain', { credentials: 'same-origin', cache: 'no-store' });
+                if (reqId !== subdomainRequest) return;
+                if (res.status === 401) {
+                    renderShopSubdomainGuest();
+                    return;
+                }
+                const data = await res.json().catch(() => ({}));
+                if (reqId !== subdomainRequest) return;
+                if (res.status === 403) {
+                    if (ctxEl && activeAuthUser?.storeId) {
+                        ctxEl.textContent = `Cửa hàng hiện tại: ${activeAuthUser.storeName || activeAuthUser.storeId} (${activeAuthUser.storeId})`;
+                    }
+                    if (pillEl) pillEl.style.display = 'none';
+                    bodyEl.innerHTML = `<div class="muted-text">${escapeOrderHtml(mapSubdomainError(data.code))}</div>`;
+                    return;
+                }
+                if (!res.ok || !data.ok) {
+                    if (pillEl) pillEl.style.display = 'none';
+                    bodyEl.innerHTML = `<div class="muted-text">${escapeOrderHtml(mapSubdomainError(data.code))}</div>`;
+                    return;
+                }
+                subdomainState = data;
+                renderShopSubdomainState(data);
+            } catch {
+                if (reqId !== subdomainRequest) return;
+                if (pillEl) pillEl.style.display = 'none';
+                bodyEl.innerHTML = '<div class="muted-text">Chưa tải được thông tin địa chỉ cửa hàng. Vui lòng thử lại sau.</div>';
+            }
+        }
+
+        function prepareShopSubdomainConfirm(e) {
+            e.preventDefault();
+            setShopSubdomainMsg('', '');
+            const inputEl = document.getElementById('shopSubdomainInput');
+            const confirmBox = document.getElementById('shopSubdomainConfirmBox');
+            const confirmText = document.getElementById('shopSubdomainConfirmText');
+            if (!inputEl || !confirmBox || !confirmText || !subdomainState) return;
+
+            const displayedStoreId = String(activeAuthUser?.storeId || '').trim().toLowerCase();
+            const serverStoreId = String(subdomainState.storeId || '').trim().toLowerCase();
+            if (!serverStoreId || (displayedStoreId && displayedStoreId !== serverStoreId)) {
+                setShopSubdomainMsg(mapSubdomainError('STORE_CONTEXT_CHANGED'), 'err');
+                return;
+            }
+
+            const label = String(inputEl.value || '').trim().toLowerCase();
+            if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) {
+                setShopSubdomainMsg(mapSubdomainError('INVALID_SUBDOMAIN'), 'err');
+                return;
+            }
+            pendingSubdomainLabel = label;
+            const fullHost = `${label}.bestsell.vn`;
+            const storeName = subdomainState.storeName || activeAuthUser?.storeName || serverStoreId;
+            confirmText.innerHTML = `Xác nhận gắn cố định địa chỉ <strong class="mono">${escapeOrderHtml(fullHost)}</strong> cho cửa hàng <strong>${escapeOrderHtml(storeName)}</strong> (<span class="mono">${escapeOrderHtml(serverStoreId)}</span>)? Tên này không đổi được sau khi chọn.`;
+            confirmBox.style.display = 'flex';
+        }
+
+        async function confirmShopSubdomainSubmit() {
+            if (!pendingSubdomainLabel || !subdomainState?.storeId) return;
+            const btnConfirm = document.getElementById('btnConfirmShopSubdomain');
+            const btnCancel = document.getElementById('btnCancelShopSubdomain');
+            if (btnConfirm) btnConfirm.disabled = true;
+            if (btnCancel) btnCancel.disabled = true;
+            setShopSubdomainMsg('Đang lưu địa chỉ cửa hàng…', '');
+            try {
+                const res = await fetch('/api/tenant/shop-subdomain', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        label: pendingSubdomainLabel,
+                        storeId: subdomainState.storeId,
+                    }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok) {
+                    hideShopSubdomainConfirm();
+                    setShopSubdomainMsg(mapSubdomainError(data.code), 'err');
+                    return;
+                }
+                hideShopSubdomainConfirm();
+                setShopSubdomainMsg(`Đã gắn cố định địa chỉ ${data.host} cho cửa hàng.`, 'ok');
+                window.showToast(`Đã chọn địa chỉ ${data.host}.`);
+                await loadShopSubdomain();
+            } catch {
+                hideShopSubdomainConfirm();
+                setShopSubdomainMsg(mapSubdomainError(''), 'err');
+            } finally {
+                if (btnConfirm) btnConfirm.disabled = false;
+                if (btnCancel) btnCancel.disabled = false;
+            }
+        }
 
         async function loadTenantIndustrySetting() {
             const sel = document.getElementById('tenantIndustrySelect');
@@ -861,6 +1109,8 @@
         // CSP script-src 'self' safe event bindings
         document.getElementById('tenantStaffInviteForm')?.addEventListener('submit', submitTenantStaffInvite);
         document.getElementById('btnSaveTenantIndustry')?.addEventListener('click', saveTenantIndustrySetting);
+        document.getElementById('btnConfirmShopSubdomain')?.addEventListener('click', confirmShopSubdomainSubmit);
+        document.getElementById('btnCancelShopSubdomain')?.addEventListener('click', hideShopSubdomainConfirm);
         document.getElementById('ownerStagingLoginForm')?.addEventListener('submit', submitOwnerLogin);
         document.getElementById('tenantPaymentForm')?.addEventListener('submit', saveTenantPaymentSettings);
         document.getElementById('payBankFilter')?.addEventListener('input', (e) => {
