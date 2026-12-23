@@ -960,7 +960,53 @@ async function ensureEnvAccountSyncedToDb(db, account) {
 const RESERVED_REGISTER_STORE_IDS = new Set([
   ...Object.values(LEGACY_COMPAT_SHOP_HOSTS).map((s) => String(s || "").trim().toLowerCase()),
   ...ACCOUNT_DEFS.map((a) => String(a.storeId || "").trim().toLowerCase()),
+  ...Array.from(LEGACY_PRO_FIXTURE_TENANTS).map((s) => String(s || "").trim().toLowerCase()),
 ].filter(Boolean));
+
+// Single source of truth for all durable business tables in drizzle/ that prove a store_id/tenant_id is already in use.
+const OWNED_STORE_ID_TABLES = Object.freeze([
+  ["store_memberships", "store_id"],
+  ["site_domains", "tenant_id"],
+  ["tenant_entitlements", "tenant_id"],
+  ["plan_credit_periods", "tenant_id"],
+  ["billing_invoices", "tenant_id"],
+  ["tenant_credit_balances", "tenant_id"],
+  ["tenant_store_settings", "store_id"],
+  ["tenant_categories", "store_id"],
+  ["tenant_products", "store_id"],
+  ["inventory_ledgers", "store_id"],
+  ["tenant_payment_settings", "store_id"],
+  ["staging_orders", "store_id"],
+  ["staging_order_payment_snapshots", "store_id"],
+  ["staging_studio_pages", "store_id"],
+  ["staging_studio_backups", "store_id"],
+  ["re_projects", "store_id"],
+  ["re_leads", "store_id"],
+  ["deals", "tenant_id"],
+  ["quotes", "tenant_id"],
+  ["bookings", "tenant_id"],
+  ["media_assets", "tenant_id"],
+  ["media_asset_rights", "store_id"],
+  ["tenant_routing_settings", "tenant_id"],
+  ["glp_pages", "store_id"],
+  ["glp_page_locales", "store_id"],
+  ["glp_page_versions", "store_id"],
+]);
+
+const STORE_ID_IN_USE_EXISTS_SQL = OWNED_STORE_ID_TABLES
+  .map(([tbl, col]) => `EXISTS (SELECT 1 FROM ${tbl} WHERE LOWER(${col}) = LOWER(?))`)
+  .join(" OR ");
+
+function bindStoreIdInUseArgs(storeId) {
+  return Array(OWNED_STORE_ID_TABLES.length).fill(storeId);
+}
+
+async function isStoreIdInUseInDb(db, storeId) {
+  const row = await db.prepare(`SELECT 1 AS hit WHERE (${STORE_ID_IN_USE_EXISTS_SQL})`)
+    .bind(...bindStoreIdInUseArgs(storeId))
+    .first();
+  return Boolean(row);
+}
 
 function isReservedRegisterStoreId(storeId) {
   const normalized = String(storeId || "").trim().toLowerCase();
@@ -998,11 +1044,13 @@ async function createSelfServeUserAndOwnerStoreAtomic(db, params) {
   if (isReservedRegisterStoreId(normalizedStoreId)) {
     return { ok: false, status: 409, code: "STORE_SLUG_TAKEN", error: "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác." };
   }
+  const membershipId = crypto.randomUUID();
+  const inUseArgs = bindStoreIdInUseArgs(normalizedStoreId);
   const guardStmt = db.prepare(
     "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
     "SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL " +
-    "WHERE EXISTS (SELECT 1 FROM store_memberships WHERE LOWER(store_id) = LOWER(?))"
-  ).bind(normalizedStoreId);
+    `WHERE (${STORE_ID_IN_USE_EXISTS_SQL})`
+  ).bind(...inUseArgs);
   const insertUserStmt = db.prepare(
     "INSERT INTO users (id, email, alias, phone, organization_name, password_hash, platform_role, email_verified_at, mfa_enabled, status, created_at, updated_at) " +
     "VALUES (?, ?, ?, ?, ?, ?, 'user', ?, 0, ?, ?, ?)"
@@ -1010,11 +1058,16 @@ async function createSelfServeUserAndOwnerStoreAtomic(db, params) {
   const insertMemStmt = db.prepare(
     "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
     "SELECT ?, ?, ?, ?, 'tenant_owner', 'active', ?, ? " +
-    "WHERE NOT EXISTS (SELECT 1 FROM store_memberships WHERE LOWER(store_id) = LOWER(?))"
-  ).bind(crypto.randomUUID(), userId, normalizedStoreId, storeName, invitedBy, now, normalizedStoreId);
+    `WHERE NOT (${STORE_ID_IN_USE_EXISTS_SQL})`
+  ).bind(membershipId, userId, normalizedStoreId, storeName, invitedBy, now, ...inUseArgs);
+  const verifyInsertedStmt = db.prepare(
+    "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
+    "SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL " +
+    "WHERE NOT EXISTS (SELECT 1 FROM store_memberships WHERE id = ? AND user_id = ? AND store_id = ?)"
+  ).bind(membershipId, userId, normalizedStoreId);
 
   try {
-    await db.batch([guardStmt, insertUserStmt, insertMemStmt]);
+    await db.batch([guardStmt, insertUserStmt, insertMemStmt, verifyInsertedStmt]);
     return { ok: true, storeId: normalizedStoreId };
   } catch (err) {
     if (isStoreSlugClaimGuardError(err)) {
@@ -2660,10 +2713,7 @@ async function handleAuthV2Routes(request, env, url) {
       return errorResponse(409, "STORE_SLUG_TAKEN", "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác.");
     }
     if (hasExplicitSlug) {
-      const slugTaken = await db.prepare(
-        "SELECT 1 FROM store_memberships WHERE LOWER(store_id) = LOWER(?) LIMIT 1"
-      ).bind(rawSlug).first();
-      if (slugTaken) {
+      if (await isStoreIdInUseInDb(db, rawSlug)) {
         return errorResponse(409, "STORE_SLUG_TAKEN", "Mã cửa hàng này đã có người dùng. Vui lòng chọn mã khác.");
       }
     }

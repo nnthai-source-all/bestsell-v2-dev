@@ -2920,8 +2920,8 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
   assert.equal(countUsers(), uBeforeRev);
   assert.equal(countMems(), mBeforeRev);
 
-  // 5. Legacy compat & ACCOUNT_DEFS reserved storeIds -> 409 STORE_SLUG_TAKEN (never silent fallback)
-  for (const [idx, reservedSlug] of ["shophongto", "ShopHongTo", "thao-rita", "mocvi-farm", "aurasleep-demo", "bestsell-platform"].entries()) {
+  // 5. Legacy compat, ACCOUNT_DEFS & LEGACY_PRO_FIXTURE_TENANTS reserved storeIds -> 409 STORE_SLUG_TAKEN (never silent fallback)
+  for (const [idx, reservedSlug] of ["shophongto", "ShopHongTo", "thao-rita", "mocvi-farm", "aurasleep-demo", "bestsell-platform", "lan-anh-realty", "Lan-Anh-Realty"].entries()) {
     const uPre = countUsers();
     const mPre = countMems();
     const rRes = await req("/api/auth/register", {
@@ -2973,7 +2973,7 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
   const raceDb = {
     prepare: (...args) => env.DB.prepare(...args),
     async batch(stmts) {
-      if (!injectedRace && stmts.length === 3) {
+      if (!injectedRace && stmts.length === 4) {
         injectedRace = true;
         db.prepare(
           "INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) " +
@@ -3010,6 +3010,112 @@ assert.equal(apiRespProd.headers.get("X-Robots-Tag"), "noindex, nofollow", "API 
   assert.equal(rAuto.status, 201, "Auto-generated storeSlug registration must return 201");
   const dAuto = await rAuto.json();
   assert.match(dAuto.storeId, /^store-[a-f0-9]{8}$/);
+
+  // 8. Round 2: Isolated empty DB checks — lan-anh-realty + EVERY SINGLE ONE of the 26 durable business tables + forced 0-row insert rollback
+  {
+    const mkIsoDb = () => {
+      const d = new DatabaseSync(":memory:");
+      d.exec("PRAGMA foreign_keys = ON;");
+      for (const { tag } of journal.entries) {
+        d.exec(readFileSync(join(drizzleDir, tag + ".sql"), "utf8"));
+      }
+      return d;
+    };
+    const isoReg = async (isoDb, ip, email, storeSlug, dbWrapper = null) => {
+      const adapter = dbWrapper || createSqliteD1Adapter(isoDb);
+      return await worker.fetch(new Request(`${ORIGIN}/api/auth/register`, {
+        method: "POST",
+        headers: { Origin: ORIGIN, "Content-Type": "application/json", "User-Agent": "GuardR2/1.0" },
+        body: JSON.stringify({ email, password: strongPwd, alias: "R2 Tester", storeName: "R2 Shop", storeSlug }),
+      }), { ...env, DB: adapter, __LOCAL_TEST_CLIENT_IP_RESOLVER: () => ip }, {});
+    };
+
+    // 8a. lan-anh-realty on completely empty DB -> 409, 0 users, 0 memberships, 0 emails
+    const emptyDb = mkIsoDb();
+    const rLanAnh = await isoReg(emptyDb, regIp(40), "lananh.claim@example.com", "lan-anh-realty");
+    assert.equal(rLanAnh.status, 409, "lan-anh-realty on empty DB must return 409");
+    assert.equal((await rLanAnh.json()).code, "STORE_SLUG_TAKEN");
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0);
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, 0);
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0);
+
+    // 8b. Forced 0-row insert inside batch -> verifyInsertedStmt aborts transaction, 0 orphan users
+    const baseAdapter = createSqliteD1Adapter(emptyDb);
+    const forcedZeroDb = {
+      prepare: (...args) => baseAdapter.prepare(...args),
+      async batch(stmts) {
+        if (stmts.length === 4) {
+          const noopGuard = baseAdapter.prepare("SELECT 1");
+          const zeroMemInsert = baseAdapter.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) SELECT 'x','x','x','x','tenant_owner','active','x','x' WHERE 1 = 0");
+          return await baseAdapter.batch([noopGuard, stmts[1], zeroMemInsert, stmts[3]]);
+        }
+        return await baseAdapter.batch(stmts);
+      },
+    };
+    const rForcedZero = await isoReg(emptyDb, regIp(41), "forced.zero@example.com", "forced-zero-shop", forcedZeroDb);
+    assert.equal(rForcedZero.status, 409, "Forced 0-row membership insert must abort batch and return 409");
+    assert.equal((await rForcedZero.json()).code, "STORE_SLUG_TAKEN");
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0, "Forced 0-row abort must leave 0 orphan users");
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, 0);
+    assert.equal(emptyDb.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0);
+    emptyDb.close();
+
+    // 8c. Per-table isolation test for ALL 26 durable business tables (each tested with 0 store_memberships for the target slug)
+    const ts = "2026-12-23T00:00:00.000Z";
+    const seedFkParents = (d) => {
+      d.prepare("INSERT INTO re_projects (store_id, slug, draft_json, updated_at, project_id, site_id) VALUES ('fk-parent-other', 'parent-slug', '{}', ?, 'pid-parent-01', 'sid-parent-01')").run(ts);
+      d.prepare("INSERT INTO deals (id, tenant_id, project_id, customer_name, created_at, updated_at) VALUES ('deal-parent-01', 'fk-parent-other', 'pid-parent-01', 'Parent', ?, ?)").run(ts, ts);
+      d.prepare("INSERT INTO media_assets (id, tenant_id, title, mime_type, size_bytes, data_base64, created_by, created_at) VALUES ('media-parent-01', 'fk-parent-other', 'Parent', 'image/png', 4, 'AAAA', 'sys', ?)").run(ts);
+      d.prepare("INSERT INTO glp_pages (id, store_id, slug, title, theme_id, draft_json, updated_at) VALUES ('glp-parent-01', 'fk-parent-other', 'p-slug', 'Parent', 't1', '{}', ?)").run(ts);
+    };
+    const tableSeeders = [
+      ["store_memberships", (d, sid) => d.prepare("INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, invited_by, created_at) VALUES ('m1','u-ext',?,'S','sales_agent','revoked','s',?)").run(sid, ts)],
+      ["site_domains", (d, sid) => d.prepare("INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, created_at, updated_at) VALUES ('d1.bestsell.vn','site-1',?,'tok','pending','pending',0,?,?,?)").run(sid, ts, ts, ts)],
+      ["tenant_entitlements", (d, sid) => d.prepare("INSERT INTO tenant_entitlements (tenant_id, updated_at) VALUES (?, ?)").run(sid, ts)],
+      ["plan_credit_periods", (d, sid) => d.prepare("INSERT INTO plan_credit_periods (tenant_id, period_ym, granted_allowance) VALUES (?, '2026-12', 100)").run(sid)],
+      ["billing_invoices", (d, sid) => d.prepare("INSERT INTO billing_invoices (id, tenant_id, user_email, amount_vnd, transfer_code, qr_url, created_at, updated_at) VALUES ('inv1',?,'a@b.vn',1000,'TC1','https://qr',?,?)").run(sid, ts, ts)],
+      ["tenant_credit_balances", (d, sid) => d.prepare("INSERT INTO tenant_credit_balances (tenant_id, updated_at) VALUES (?, ?)").run(sid, ts)],
+      ["tenant_store_settings", (d, sid) => d.prepare("INSERT INTO tenant_store_settings (store_id, store_name, updated_at) VALUES (?, 'S', ?)").run(sid, ts)],
+      ["tenant_categories", (d, sid) => d.prepare("INSERT INTO tenant_categories (id, store_id, name, slug, created_at, updated_at) VALUES ('c1',?,'Cat','cat',?,?)").run(sid, ts, ts)],
+      ["tenant_products", (d, sid) => d.prepare("INSERT INTO tenant_products (id, store_id, name, slug, created_at, updated_at) VALUES ('p1',?,'Prod','prod',?,?)").run(sid, ts, ts)],
+      ["inventory_ledgers", (d, sid) => d.prepare("INSERT INTO inventory_ledgers (id, store_id, sku, qty_change, running_stock, created_at) VALUES ('il1',?,'SKU1',1,1,?)").run(sid, ts)],
+      ["tenant_payment_settings", (d, sid) => d.prepare("INSERT INTO tenant_payment_settings (store_id, updated_at) VALUES (?, ?)").run(sid, ts)],
+      ["staging_orders", (d, sid) => d.prepare("INSERT INTO staging_orders (id, order_code, store_id, store_name, total_vnd, total_qty, items_json, customer_name, customer_phone, created_at) VALUES (1,'OC1',?,'S',1000,1,'[]','C','090',?)").run(sid, ts)],
+      ["staging_order_payment_snapshots", (d, sid) => d.prepare("INSERT INTO staging_order_payment_snapshots (order_code, store_id, payment_method, created_at) VALUES ('OC1',?,'COD',?)").run(sid, ts)],
+      ["staging_studio_pages", (d, sid) => d.prepare("INSERT INTO staging_studio_pages (store_id, page_key, revision_kind, blocks_json, updated_at) VALUES (?,'home','draft','[]',?)").run(sid, ts)],
+      ["staging_studio_backups", (d, sid) => d.prepare("INSERT INTO staging_studio_backups (id, store_id, page_key, trigger_type, label, blocks_json, created_at) VALUES ('bk1',?,'home','manual','L','[]',?)").run(sid, ts)],
+      ["re_projects", (d, sid) => d.prepare("INSERT INTO re_projects (store_id, slug, draft_json, updated_at) VALUES (?,'re-s','{}',?)").run(sid, ts)],
+      ["re_leads", (d, sid) => {
+        // re_leads FK requires (store_id, slug) in re_projects; temporarily disable FK so ONLY re_leads owns sid!
+        d.exec("PRAGMA foreign_keys = OFF;");
+        d.prepare("INSERT INTO re_leads (id, store_id, slug, name, phone, created_at) VALUES ('rl1',?,'re-s','N','090',?)").run(sid, ts);
+        d.exec("PRAGMA foreign_keys = ON;");
+      }],
+      ["deals", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO deals (id, tenant_id, project_id, customer_name, created_at, updated_at) VALUES ('d1',?,'pid-parent-01','C',?,?)").run(sid, ts, ts); }],
+      ["quotes", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO quotes (id, deal_id, tenant_id, version, price_vnd, public_token, created_at) VALUES ('q1','deal-parent-01',?,1,1000,'tok1',?)").run(sid, ts); }],
+      ["bookings", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO bookings (id, deal_id, tenant_id, project_id, scheduled_at, location, created_at, updated_at) VALUES ('b1','deal-parent-01',?,'pid-parent-01',?,'Loc',?,?)").run(sid, ts, ts, ts); }],
+      ["media_assets", (d, sid) => d.prepare("INSERT INTO media_assets (id, tenant_id, title, mime_type, size_bytes, data_base64, created_by, created_at) VALUES ('m1',?,'T','image/png',4,'AAAA','sys',?)").run(sid, ts)],
+      ["media_asset_rights", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO media_asset_rights (media_id, store_id, updated_at) VALUES ('media-parent-01',?,?)").run(sid, ts); }],
+      ["tenant_routing_settings", (d, sid) => d.prepare("INSERT INTO tenant_routing_settings (tenant_id, updated_at) VALUES (?,?)").run(sid, ts)],
+      ["glp_pages", (d, sid) => d.prepare("INSERT INTO glp_pages (id, store_id, slug, title, theme_id, draft_json, updated_at) VALUES ('gp1',?,'s','T','th','{}',?)").run(sid, ts)],
+      ["glp_page_locales", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO glp_page_locales (page_id, store_id, locale, updated_at) VALUES ('glp-parent-01',?,'en',?)").run(sid, ts); }],
+      ["glp_page_versions", (d, sid) => { seedFkParents(d); d.prepare("INSERT INTO glp_page_versions (id, page_id, store_id, version_num, action_type, snapshot_json, created_at) VALUES ('gv1','glp-parent-01',?,1,'save','{}',?)").run(sid, ts); }],
+    ];
+    for (let i = 0; i < tableSeeders.length; i++) {
+      const [tblName, seedFn] = tableSeeders[i];
+      const slug = `iso-tbl-${i}-shop`;
+      const iso = mkIsoDb();
+      seedFn(iso, slug.toUpperCase()); // seed uppercase to also prove case-insensitive matching
+      const memBefore = iso.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c;
+      const rTbl = await isoReg(iso, regIp(50 + i), `claim.${i}@example.com`, slug);
+      assert.equal(rTbl.status, 409, `Table '${tblName}' row must block register with 409`);
+      assert.equal((await rTbl.json()).code, "STORE_SLUG_TAKEN", `Table '${tblName}' must return STORE_SLUG_TAKEN`);
+      assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM users").get().c, 0, `Table '${tblName}' block must leave 0 users`);
+      assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM store_memberships").get().c, memBefore, `Table '${tblName}' block must add 0 memberships`);
+      assert.equal(iso.prepare("SELECT COUNT(*) AS c FROM auth_email_outbox").get().c, 0, `Table '${tblName}' block must send 0 emails`);
+      iso.close();
+    }
+  }
 }
 
 console.log("PASS: ALL BESTSELL V2 P0 + P0.2 + P1 + P2 + GROWTH PACK + AUDIT V1 + AUD-002/002B + AUD-003 + AUD-001/001B + AUD-004A + GATE + AUD-004B TESTS PASSED");
