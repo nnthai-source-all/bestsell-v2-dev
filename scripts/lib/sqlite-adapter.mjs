@@ -22,32 +22,34 @@ export function createSqliteD1Adapter(db) {
 
   return {
     prepare: statement,
-    async batch(batch) {
+    batch(batch) {
       if (inSyncTx) {
         throw new Error('Cannot nest batch() inside transactionSync().');
       }
-      const queries = batch.map(value => {
-        const query = statements.get(value);
-        if (!query) throw new TypeError('Batch statement belongs to another adapter.');
-        return query;
-      });
-      const nested = Boolean(db.isTransaction);
-      const sp = nested ? 'd1_batch_' + Math.random().toString(36).slice(2, 10) : null;
-      db.exec(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
-      try {
-        const results = queries.map(({ sql, parameters }) => {
-          const query = db.prepare(sql);
-          if (query.columns().length) return { success: true, results: query.all(...parameters) };
-          return { success: true, results: [], meta: query.run(...parameters) };
+      return (async () => {
+        const queries = batch.map(value => {
+          const query = statements.get(value);
+          if (!query) throw new TypeError('Batch statement belongs to another adapter.');
+          return query;
         });
-        db.exec(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
-        return results;
-      } catch (error) {
+        const nested = Boolean(db.isTransaction);
+        const sp = nested ? 'd1_batch_' + Math.random().toString(36).slice(2, 10) : null;
+        db.exec(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
         try {
-          db.exec(nested ? `ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}` : 'ROLLBACK');
-        } catch {}
-        throw error;
-      }
+          const results = queries.map(({ sql, parameters }) => {
+            const query = db.prepare(sql);
+            if (query.columns().length) return { success: true, results: query.all(...parameters) };
+            return { success: true, results: [], meta: query.run(...parameters) };
+          });
+          db.exec(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
+          return results;
+        } catch (error) {
+          try {
+            db.exec(nested ? `ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}` : 'ROLLBACK');
+          } catch {}
+          throw error;
+        }
+      })();
     },
     transactionSync(fn) {
       if (typeof fn !== 'function') {
@@ -63,7 +65,32 @@ export function createSqliteD1Adapter(db) {
           throw new Error('Transaction handle is no longer active.');
         }
       };
+      function syncStatement(sql, parameters = []) {
+        return {
+          bind(...args) {
+            assertActive();
+            return syncStatement(sql, args);
+          },
+          first(column) {
+            assertActive();
+            const row = db.prepare(sql).get(...parameters) ?? null;
+            return column && row ? row[column] : row;
+          },
+          all() {
+            assertActive();
+            return { results: db.prepare(sql).all(...parameters) };
+          },
+          run() {
+            assertActive();
+            return { success: true, meta: db.prepare(sql).run(...parameters) };
+          },
+        };
+      }
       const tx = {
+        prepare(sql) {
+          assertActive();
+          return syncStatement(sql);
+        },
         get(sql, ...args) {
           assertActive();
           return db.prepare(sql).get(...args) ?? null;
