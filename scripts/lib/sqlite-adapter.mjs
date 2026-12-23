@@ -1,53 +1,48 @@
-// Shared SQLite D1-compatible adapter for both scripts/serve-vps.mjs and test suites.
-// Supports prepare/bind/first/all/run, atomic batch(), and synchronous transactionSync(fn).
+// Shared SQLite adapter for scripts/serve-vps.mjs and transactional tests.
+// Preserves exact main:scripts/serve-vps.mjs return shapes for prepare/bind/first/all/run/batch,
+// and adds synchronous transactionSync(fn) with fail-closed lock/rollback semantics.
 
 export function createSqliteD1Adapter(db) {
-  db.exec('PRAGMA foreign_keys = ON');
-  const statements = new WeakMap();
   let inSyncTx = false;
 
-  function statement(sql, parameters = []) {
-    const value = {
-      bind(...args) { return statement(sql, args); },
-      async first(column) {
-        const row = db.prepare(sql).get(...parameters) ?? null;
-        return column && row ? row[column] : row;
-      },
-      async all() { return { results: db.prepare(sql).all(...parameters) }; },
-      async run() { return { success: true, meta: db.prepare(sql).run(...parameters) }; },
-    };
-    statements.set(value, { sql, parameters });
-    return value;
-  }
-
   return {
-    prepare: statement,
-    batch(batch) {
+    prepare(sql) {
+      const wrap = (args = []) => {
+        const stmt = db.prepare(sql);
+        return {
+          bind(...nextArgs) { return wrap(nextArgs); },
+          _execInBatch: () => stmt.run(...args),
+          first: async () => stmt.get(...args) ?? null,
+          all: async () => ({ results: stmt.all(...args) }),
+          run: async () => stmt.run(...args),
+        };
+      };
+      return wrap([]);
+    },
+    batch(stmts) {
       if (inSyncTx) {
         throw new Error('Cannot nest batch() inside transactionSync().');
       }
       return (async () => {
-        const queries = batch.map(value => {
-          const query = statements.get(value);
-          if (!query) throw new TypeError('Batch statement belongs to another adapter.');
-          return query;
-        });
-        const nested = Boolean(db.isTransaction);
-        const sp = nested ? 'd1_batch_' + Math.random().toString(36).slice(2, 10) : null;
-        db.exec(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
+        db.exec('BEGIN IMMEDIATE;');
         try {
-          const results = queries.map(({ sql, parameters }) => {
-            const query = db.prepare(sql);
-            if (query.columns().length) return { success: true, results: query.all(...parameters) };
-            return { success: true, results: [], meta: query.run(...parameters) };
-          });
-          db.exec(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
+          const results = [];
+          for (const s of stmts) {
+            results.push(s._execInBatch ? s._execInBatch() : await s.run());
+          }
+          db.exec('COMMIT;');
           return results;
-        } catch (error) {
-          try {
-            db.exec(nested ? `ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}` : 'ROLLBACK');
-          } catch {}
-          throw error;
+        } catch (err) {
+          if (db.isTransaction) {
+            try {
+              db.exec('ROLLBACK;');
+            } catch (rbErr) {
+              if (db.isTransaction) {
+                throw new Error(`Batch rollback failed; connection still in transaction: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
+              }
+            }
+          }
+          throw err;
         }
       })();
     },
@@ -58,6 +53,9 @@ export function createSqliteD1Adapter(db) {
       if (inSyncTx || db.isTransaction) {
         throw new Error('Nested transactionSync() is not allowed.');
       }
+      // Execute BEGIN IMMEDIATE BEFORE setting inSyncTx so a BEGIN failure (e.g. SQLITE_BUSY)
+      // never leaves inSyncTx stuck as true.
+      db.exec('BEGIN IMMEDIATE');
       inSyncTx = true;
       let active = true;
       const assertActive = () => {
@@ -82,7 +80,7 @@ export function createSqliteD1Adapter(db) {
           },
           run() {
             assertActive();
-            return { success: true, meta: db.prepare(sql).run(...parameters) };
+            return db.prepare(sql).run(...parameters);
           },
         };
       }
@@ -105,7 +103,6 @@ export function createSqliteD1Adapter(db) {
         },
       };
 
-      db.exec('BEGIN IMMEDIATE');
       try {
         const result = fn(tx);
         if (result && typeof result.then === 'function') {
@@ -114,9 +111,15 @@ export function createSqliteD1Adapter(db) {
         db.exec('COMMIT');
         return result;
       } catch (error) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {}
+        if (db.isTransaction) {
+          try {
+            db.exec('ROLLBACK');
+          } catch (rbErr) {
+            if (db.isTransaction) {
+              throw new Error(`Transaction rollback failed; connection still in transaction: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
+            }
+          }
+        }
         throw error;
       } finally {
         active = false;

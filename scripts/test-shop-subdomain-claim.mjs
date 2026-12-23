@@ -136,7 +136,7 @@ assert.equal(releaseSwitches.SUBDOMAIN_CLAIMS_OPEN, false, 'SUBDOMAIN_CLAIMS_OPE
     const res = tx.prepare(
       "INSERT INTO reserved_subdomains (label, category, note, updated_by, updated_at) VALUES (?, 'reserved', ?, 'test', ?)"
     ).bind('txcommit', 'ok', now).run();
-    assert.equal(res.meta.changes, 1);
+    assert.equal(res.changes, 1);
     return 'committed';
   });
   assert.equal(r, 'committed');
@@ -156,7 +156,7 @@ assert.equal(releaseSwitches.SUBDOMAIN_CLAIMS_OPEN, false, 'SUBDOMAIN_CLAIMS_OPE
     d1.prepare("INSERT INTO reserved_subdomains (label, category, note, updated_by, updated_at) VALUES (?, 'reserved', ?, 'test', ?)")
       .bind('afterbatch', 'ok', now),
   ]);
-  assert.equal(batchRes[0].meta.changes, 1);
+  assert.equal(batchRes[0].changes, 1);
 
   // 1c. Promise return inside transactionSync throws & rolls back
   assert.throws(() => {
@@ -938,6 +938,176 @@ assert.equal(releaseSwitches.SUBDOMAIN_CLAIMS_OPEN, false, 'SUBDOMAIN_CLAIMS_OPE
   assert.equal((await regRace.json()).code, 'STORE_SLUG_TAKEN');
   assert.equal(countRows(raw, 'users'), uBefore, 'Mid-flight race must leave 0 new users');
   assert.equal(countRows(raw, 'store_memberships'), mBefore, 'Mid-flight race must leave 0 new memberships');
+}
+
+// =========================================================================
+// 14. Round 2 additions: P1.2 (auth DB error no leak), P1.3 (96 A full matrix), P2.1 (GET multi-owner), P2.2 (label != storeId + legacy used)
+// =========================================================================
+{
+  const { raw, d1 } = createFreshDb();
+  const env = { DB: d1, ASSETS: mockAssets, CSP_MODE: 'enforce' };
+  releaseSwitches.SUBDOMAIN_CLAIMS_OPEN = true;
+  const now = new Date().toISOString();
+
+  // 14a. P1.2: DB error during getAuthenticatedSession on GET and POST -> 503 generic, NO raw DB error in body, sanitized log
+  const sErr = seedUserSession(raw, { storeId: 'err-auth-shop', email: 'ea@example.com' });
+  const secretErrMsg = 'SQLITE_CORRUPT_SECRET_DETAIL_9911';
+  const authFailDb = {
+    prepare(sql) {
+      if (/FROM\s+staging_sessions/i.test(sql)) {
+        return {
+          bind() {
+            return {
+              first: async () => { throw new Error(secretErrMsg); },
+            };
+          },
+        };
+      }
+      return d1.prepare(sql);
+    },
+    batch: (s) => d1.batch(s),
+    transactionSync: (fn) => d1.transactionSync(fn),
+  };
+  const origConsoleErr = console.error;
+  const capturedLogs = [];
+  console.error = (...args) => { capturedLogs.push(args); };
+  try {
+    const rGetErr = await callShopSubdomain({ ...env, DB: authFailDb }, 'GET', { cookie: sErr.cookie });
+    assert.equal(rGetErr.status, 503);
+    assert.equal(JSON.stringify(rGetErr.json).includes(secretErrMsg), false, 'GET 503 body must not leak raw DB error');
+
+    const rPostErr = await callShopSubdomain({ ...env, DB: authFailDb }, 'POST', {
+      cookie: sErr.cookie,
+      body: { label: 'err-auth-shop', storeId: 'err-auth-shop' },
+    });
+    assert.equal(rPostErr.status, 503);
+    assert.equal(JSON.stringify(rPostErr.json).includes(secretErrMsg), false, 'POST 503 body must not leak raw DB error');
+    assert.ok(capturedLogs.length >= 2);
+    for (const entry of capturedLogs) {
+      assert.equal(JSON.stringify(entry).includes(secretErrMsg), false, 'Server log must not leak raw DB error message');
+      assert.equal(entry[1]?.stage, 'auth');
+    }
+  } finally {
+    console.error = origConsoleErr;
+  }
+
+  // 14b. P1.3 (96 A): Single user sole owner of BOTH multi-a and multi-b; switch A -> B between GET and POST -> 409, 0 rows & 0 events for BOTH
+  const multiUid = randomUUID();
+  const sMulti = seedUserSession(raw, { userId: multiUid, storeId: 'multi-a', email: 'multi@example.com' });
+  raw.prepare(
+    `INSERT INTO store_memberships (id, user_id, store_id, store_name, role, status, created_at)
+     VALUES (?, ?, 'multi-b', 'Multi B', 'tenant_owner', 'active', ?)`
+  ).run(randomUUID(), multiUid, now);
+
+  const gA = await callShopSubdomain(env, 'GET', { cookie: sMulti.cookie });
+  assert.equal(gA.status, 200);
+  assert.equal(gA.json.storeId, 'multi-a');
+
+  // Switch active store in session from multi-a to multi-b before POST
+  raw.prepare("UPDATE staging_sessions SET store_id = 'multi-b' WHERE token = ?").run(sMulti.tokenHash);
+  const dBeforeMulti = countRows(raw, 'site_domains');
+  const aBeforeMulti = countRows(raw, 'auth_audit_logs');
+  const pStaleA = await callShopSubdomain(env, 'POST', {
+    cookie: sMulti.cookie,
+    body: { label: 'multi-a', storeId: 'multi-a' },
+  });
+  assert.equal(pStaleA.status, 409);
+  assert.equal(pStaleA.json.code, 'STORE_CONTEXT_CHANGED');
+  assert.equal(countRows(raw, 'site_domains'), dBeforeMulti);
+  assert.equal(countRows(raw, 'auth_audit_logs'), aBeforeMulti);
+
+  // 14c. P1.3: Session deleted right before transactionSync on store that ALREADY has host -> 401 BEFORE 200!
+  const sClaimed = seedUserSession(raw, { storeId: 'already-has', email: 'ah@example.com' });
+  assert.equal((await callShopSubdomain(env, 'POST', {
+    cookie: sClaimed.cookie,
+    body: { label: 'already-has', storeId: 'already-has' },
+  })).status, 201);
+  const delSessDb = {
+    prepare: (sql) => d1.prepare(sql),
+    batch: (s) => d1.batch(s),
+    transactionSync(fn) {
+      raw.prepare('DELETE FROM staging_sessions WHERE token = ?').run(sClaimed.tokenHash);
+      return d1.transactionSync(fn);
+    },
+  };
+  const rDelSess = await callShopSubdomain({ ...env, DB: delSessDb }, 'POST', {
+    cookie: sClaimed.cookie,
+    body: { label: 'already-has', storeId: 'already-has' },
+  });
+  assert.equal(rDelSess.status, 401, 'Deleted session must return 401 before 200 idempotency');
+  assert.equal(rDelSess.json.code, 'UNAUTHENTICATED');
+
+  // 14d. P1.3: Unparseable session expires_at -> 401 UNAUTHENTICATED
+  const sBadExp = seedUserSession(raw, { storeId: 'badexp-shop', email: 'be@example.com', expiresAt: 'not-a-valid-date' });
+  const rBadExp = await callShopSubdomain(env, 'POST', {
+    cookie: sBadExp.cookie,
+    body: { label: 'badexp-shop', storeId: 'badexp-shop' },
+  });
+  assert.equal(rBadExp.status, 401);
+
+  // 14e. P1.3: Duplicate JSON keys & extra identity keys (even equal or null) -> 403 TENANT_OVERRIDE_FORBIDDEN
+  const sStrict = seedUserSession(raw, { storeId: 'strict-shop', email: 'st@example.com' });
+  for (const rawPayload of [
+    '{"label":"strict-shop","storeId":"strict-shop","storeId":"strict-shop"}',
+    '{"label":"strict-shop","storeId":"strict-shop","storeId":"other"}',
+    '{"label":"strict-shop","storeId":"strict-shop","shop":"strict-shop"}',
+    '{"label":"strict-shop","storeId":"strict-shop","tenantId":null}',
+  ]) {
+    const r = await callShopSubdomain(env, 'POST', { cookie: sStrict.cookie, body: rawPayload });
+    assert.equal(r.status, 403, `Expected 403 for rawPayload=${rawPayload}, got ${r.status}`);
+    assert.equal(r.json.code, 'TENANT_OVERRIDE_FORBIDDEN');
+  }
+
+  // 14f. P2.1: GET with 2 active owners -> suggestion === null
+  const sTwoG = seedUserSession(raw, { storeId: 'two-owner-get', email: 'tg1@example.com' });
+  seedUserSession(raw, { storeId: 'two-owner-get', email: 'tg2@example.com' });
+  const gTwo = await callShopSubdomain(env, 'GET', { cookie: sTwoG.cookie });
+  assert.equal(gTwo.status, 200);
+  assert.equal(gTwo.json.suggestion, null, 'GET must not suggest when multiple active owners exist');
+
+  // 14g. P2.2: Label DIFFERENT from storeId -> 201 -> 302 -> catalog returns canonical storeId
+  const sDiff = seedUserSession(raw, { storeId: 'cuahang-goc', email: 'dg@example.com' });
+  const pDiff = await callShopSubdomain(env, 'POST', {
+    cookie: sDiff.cookie,
+    body: { label: 'thuonghieu-rieng', storeId: 'cuahang-goc' },
+  });
+  assert.equal(pDiff.status, 201);
+  assert.equal(pDiff.json.host, 'thuonghieu-rieng.bestsell.vn');
+  const r302 = await worker.fetch(new Request('https://thuonghieu-rieng.bestsell.vn/', {
+    headers: { Host: 'thuonghieu-rieng.bestsell.vn' },
+  }), env);
+  assert.equal(r302.status, 302);
+  const rCat = await worker.fetch(new Request('https://thuonghieu-rieng.bestsell.vn/api/public/catalog', {
+    headers: { Host: 'thuonghieu-rieng.bestsell.vn' },
+  }), env);
+  assert.equal(rCat.status, 200);
+  const catJ = await rCat.json();
+  assert.equal(catJ.storeId || catJ.store?.storeId || catJ.store?.id, 'cuahang-goc');
+
+  // 14h. P2.2: Legacy shop used when NO DB row exists (used === 1) AND when over quota (host preserved)
+  const sLegNoRow = seedUserSession(raw, { storeId: 'shophongto', email: 'legnorow@example.com' });
+  const gLeg1 = await callShopSubdomain(env, 'GET', { cookie: sLegNoRow.cookie });
+  assert.equal(gLeg1.status, 200);
+  assert.equal(gLeg1.json.host, 'shophongto.bestsell.vn');
+  assert.equal(gLeg1.json.legacy, true);
+  assert.equal(gLeg1.json.locked, true);
+  assert.equal(gLeg1.json.used, 1);
+
+  raw.prepare(
+    `INSERT INTO site_domains (domain, site_id, tenant_id, verification_token, dns_status, ssl_status, is_primary, expires_at, verified_at, created_at, updated_at)
+     VALUES ('extra-ht.bestsell.vn', 'site-extra-ht', 'shophongto', 'bestsell-managed-subdomain', 'verified', 'active', 1, '2099-12-31T23:59:59.000Z', ?, ?, ?)`
+  ).run(now, now, now);
+  const gLegOver = await callShopSubdomain(env, 'GET', { cookie: sLegNoRow.cookie });
+  assert.equal(gLegOver.status, 200);
+  assert.equal(gLegOver.json.host, 'shophongto.bestsell.vn');
+  assert.equal(gLegOver.json.used, 2);
+  assert.equal(gLegOver.json.allowed, 1);
+  const pLegOver = await callShopSubdomain(env, 'POST', {
+    cookie: sLegNoRow.cookie,
+    body: { label: 'shophongto', storeId: 'shophongto' },
+  });
+  assert.equal(pLegOver.status, 200);
+  assert.equal(pLegOver.json.host, 'shophongto.bestsell.vn');
 }
 
 // Restore default switch state
