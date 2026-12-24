@@ -120,9 +120,11 @@ async function callShopSubdomain(env, method, {
 }
 
 // =========================================================================
-// 0. Default release switch MUST be false in repo
+// 0. Default release switches: SUBDOMAIN_CLAIMS_OPEN = true, RE_SUBDOMAIN_CHANGES_OPEN = false
 // =========================================================================
-assert.equal(releaseSwitches.SUBDOMAIN_CLAIMS_OPEN, false, 'SUBDOMAIN_CLAIMS_OPEN must default to false');
+const INITIAL_SUBDOMAIN_CLAIMS_OPEN = releaseSwitches.SUBDOMAIN_CLAIMS_OPEN;
+assert.equal(releaseSwitches.SUBDOMAIN_CLAIMS_OPEN, true, 'SUBDOMAIN_CLAIMS_OPEN must default to true');
+assert.equal(releaseSwitches.RE_SUBDOMAIN_CHANGES_OPEN, false, 'RE_SUBDOMAIN_CHANGES_OPEN must remain false');
 
 // =========================================================================
 // 1. Adapter transactionSync tests (93 §9.13 + 96 C2)
@@ -1250,7 +1252,59 @@ assert.equal(releaseSwitches.SUBDOMAIN_CLAIMS_OPEN, false, 'SUBDOMAIN_CLAIMS_OPE
   assert.equal(rUni.json.code, 'INVALID_PAYLOAD');
 }
 
-// Restore default switch state
-releaseSwitches.SUBDOMAIN_CLAIMS_OPEN = false;
+// =========================================================================
+// 19. Origin & Sec-Fetch-Site matrix on POST /api/tenant/shop-subdomain when claims open
+// =========================================================================
+{
+  const { raw, d1 } = createFreshDb();
+  const env = { DB: d1, ASSETS: mockAssets, CSP_MODE: 'enforce' };
+  releaseSwitches.SUBDOMAIN_CLAIMS_OPEN = true;
+
+  const sOrig = seedUserSession(raw, { storeId: 'orig-check-shop', email: 'orig@example.com' });
+  const rejectOrigins = [
+    ['subdomain', { Origin: 'https://evil-shop.bestsell.vn' }],
+    ['missing', {}],
+    ['null', { Origin: 'null' }],
+    ['diff_port', { Origin: 'https://bestsell.vn:8443' }],
+    ['evil_site', { Origin: 'https://evil.example' }],
+    ['same_site', { Origin: 'https://bestsell.vn', 'Sec-Fetch-Site': 'same-site' }],
+  ];
+  for (const [tag, hdrs] of rejectOrigins) {
+    const dBefore = countRows(raw, 'site_domains');
+    const aBefore = countRows(raw, 'auth_audit_logs');
+    const req = new Request('https://bestsell.vn/api/tenant/shop-subdomain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: sOrig.cookie, ...hdrs },
+      body: JSON.stringify({ label: 'orig-check-shop', storeId: 'orig-check-shop' }),
+    });
+    const res = await worker.fetch(req, env);
+    assert.equal(res.status, 403, `POST /api/tenant/shop-subdomain (${tag}) must return 403, got ${res.status}`);
+    assert.equal(countRows(raw, 'site_domains'), dBefore, `(${tag}) must not write site_domains`);
+    assert.equal(countRows(raw, 'auth_audit_logs'), aBefore, `(${tag}) must not write auth_audit_logs`);
+  }
+
+  // Valid same-origin -> 201 + 1 site_domains row + 1 SUBDOMAIN_CLAIMED audit row
+  const dBeforeOk = countRows(raw, 'site_domains');
+  const aBeforeOk = countRows(raw, 'auth_audit_logs');
+  const okReq = new Request('https://bestsell.vn/api/tenant/shop-subdomain', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: sOrig.cookie,
+      Origin: 'https://bestsell.vn',
+      'Sec-Fetch-Site': 'same-origin',
+    },
+    body: JSON.stringify({ label: 'orig-check-shop', storeId: 'orig-check-shop' }),
+  });
+  const okRes = await worker.fetch(okReq, env);
+  assert.equal(okRes.status, 201, `Valid Origin POST /api/tenant/shop-subdomain must return 201, got ${okRes.status}`);
+  assert.equal(countRows(raw, 'site_domains'), dBeforeOk + 1);
+  assert.equal(countRows(raw, 'auth_audit_logs'), aBeforeOk + 1);
+  const claimedRow = raw.prepare("SELECT domain, tenant_id FROM site_domains WHERE domain = 'orig-check-shop.bestsell.vn'").get();
+  assert.equal(claimedRow?.tenant_id, 'orig-check-shop');
+}
+
+// Restore initial switch state
+releaseSwitches.SUBDOMAIN_CLAIMS_OPEN = INITIAL_SUBDOMAIN_CLAIMS_OPEN;
 
 console.log('ALL SHOP SUBDOMAIN CLAIM TESTS PASSED');

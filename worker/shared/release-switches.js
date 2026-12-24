@@ -3,7 +3,7 @@
 // Production default MUST remain false until OWNER explicitly authorizes opening Phase 2b.
 
 export const releaseSwitches = {
-  SUBDOMAIN_CLAIMS_OPEN: false,
+  SUBDOMAIN_CLAIMS_OPEN: true,
   RE_SUBDOMAIN_CHANGES_OPEN: false,
 };
 
