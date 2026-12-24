@@ -857,7 +857,7 @@ async function saveProduct(db, targetStore, id, body, url, upsert) {
     price: saved.price, stock: saved.stock, sku: saved.sku, storeId: targetStore}, {status: upsert ? 201 : 200});
 }
 
-export async function handleCommerceCatalogApi(request, env, url, getSessionFn = null, checkWrite = null, hostCtx = null) {
+export async function handleCommerceCatalogApi(request, env, url, getSessionFn = null, checkWrite = null, hostCtx = null, checkOrigin = null) {
   if (!env?.DB) {
     return new Response(JSON.stringify({ ok: false, error: "DB_UNAVAILABLE", message: "Chưa kết nối cơ sở dữ liệu." }), {
       status: 503,
@@ -868,6 +868,11 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
   const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
+
+  if (pathname.startsWith("/api/tenant/") && !["GET", "HEAD", "OPTIONS"].includes(method) && typeof checkOrigin === "function") {
+    const originError = checkOrigin(request, url);
+    if (originError) return originError;
+  }
 
   let storeId = "";
   let preParsedQuoteBody = null;

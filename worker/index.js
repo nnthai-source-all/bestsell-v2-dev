@@ -4926,6 +4926,8 @@ async function handleBillingRoutes(request, env, url) {
 
   if (path === "/api/billing/invoices/create") {
     if (method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
+    const originError = requireSameOrigin(request, url);
+    if (originError) return originError;
     const body = await request.json().catch(() => ({}));
     const offer = billingOffer(body, env.BILLING_TEST_OFFERS === "true");
     if (!offer) return errorResponse(400, "INVALID_OFFER", "Gói thanh toán chưa được hỗ trợ.");
@@ -4968,6 +4970,8 @@ async function handleBillingRoutes(request, env, url) {
 
   if (path.startsWith("/api/billing/invoices/") && path.endsWith("/report-paid")) {
     if (method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
+    const originError = requireSameOrigin(request, url);
+    if (originError) return originError;
     const id = path.slice("/api/billing/invoices/".length, -"/report-paid".length);
     const now = new Date().toISOString();
     const res = await db.prepare(
@@ -6611,6 +6615,8 @@ async function handleStudioApi(request, env, url) {
 
       // 2. POST /restore: Khôi phục bản sao lưu được chọn
       if (request.method === "POST" && isRestore) {
+        const csrfErr = requireSameOrigin(request, url);
+        if (csrfErr) return csrfErr;
         const body = await request.json().catch(() => ({}));
         const backupId = body.backupId;
         if (!backupId) return errorResponse(400, "MISSING_BACKUP_ID", "Thiếu mã bản sao lưu cần khôi phục.");
@@ -6628,6 +6634,8 @@ async function handleStudioApi(request, env, url) {
 
       // 3. POST: Tạo bản sao lưu mới (khi đổi mẫu, lưu nháp, xuất bản)
       if (request.method === "POST" && !isRestore) {
+        const csrfErr = requireSameOrigin(request, url);
+        if (csrfErr) return csrfErr;
         const body = await request.json().catch(() => ({}));
         let blocks = body.blocks;
         if (!Array.isArray(blocks) || !blocks.length) {
@@ -10777,7 +10785,7 @@ export default {
         return attachApiCsp(url, await handleTenantShopSubdomainApi(request, env, url, hostCtx));
       }
       if (url.pathname.startsWith("/api/tenant/") || url.pathname === "/api/public/catalog" || url.pathname.startsWith("/api/public/b2b-quotes")) {
-        return attachApiCsp(url, await handleCommerceCatalogApi(request, env, url, getAuthenticatedSession, expiredPlanWriteError, hostCtx));
+        return attachApiCsp(url, await handleCommerceCatalogApi(request, env, url, getAuthenticatedSession, expiredPlanWriteError, hostCtx, requireSameOrigin));
       }
       if (url.pathname === "/api/glp/pages" || url.pathname.startsWith("/api/glp/") || url.pathname.startsWith("/api/public/glp/")) {
         return attachApiCsp(url, await handleGlpApi(request, env, url, hostCtx));
