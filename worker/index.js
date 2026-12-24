@@ -4039,6 +4039,14 @@ async function handlePlatformAdminRoutes(request, env, url) {
   const db = env.DB;
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  if (method === "POST" && (
+    path === "/api/platform/reconciliation/approve" ||
+    path === "/api/platform/reconciliation/manual-match" ||
+    path === "/api/platform/reconciliation/flag-review"
+  )) {
+    const originError = requireSameOrigin(request, url);
+    if (originError) return originError;
+  }
   const ip = requestClientIp(request, env);
   const ua = requestUserAgent(request);
 
@@ -4712,6 +4720,11 @@ async function handleBillingRoutes(request, env, url) {
   const db = env.DB;
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  const isWebhookPath = path === "/api/billing/webhook" || path === "/api/billing/webhook/sepay" || path === "/api/billing/webhook/casso";
+  if (!isWebhookPath && method === "POST") {
+    const originError = requireSameOrigin(request, url);
+    if (originError) return originError;
+  }
   try {
     await ensureBillingInvoicesTable(db);
   } catch (err) {
@@ -6594,6 +6607,10 @@ async function handleStudioApi(request, env, url) {
     if (backupMatch && pageLabels.has(backupMatch[1])) {
       const pageKey = backupMatch[1];
       const isRestore = Boolean(backupMatch[2]);
+      if (request.method === "POST") {
+        const csrfErr = requireSameOrigin(request, url);
+        if (csrfErr) return csrfErr;
+      }
       const session = await getAuthenticatedSession(request, env);
       if (!session) return errorResponse(401, "UNAUTHENTICATED", "Vui lòng đăng nhập.");
       const membershipError = requireActiveStoreMembership(session);
@@ -10777,7 +10794,7 @@ export default {
         return attachApiCsp(url, await handleTenantShopSubdomainApi(request, env, url, hostCtx));
       }
       if (url.pathname.startsWith("/api/tenant/") || url.pathname === "/api/public/catalog" || url.pathname.startsWith("/api/public/b2b-quotes")) {
-        return attachApiCsp(url, await handleCommerceCatalogApi(request, env, url, getAuthenticatedSession, expiredPlanWriteError, hostCtx));
+        return attachApiCsp(url, await handleCommerceCatalogApi(request, env, url, getAuthenticatedSession, expiredPlanWriteError, hostCtx, requireSameOrigin));
       }
       if (url.pathname === "/api/glp/pages" || url.pathname.startsWith("/api/glp/") || url.pathname.startsWith("/api/public/glp/")) {
         return attachApiCsp(url, await handleGlpApi(request, env, url, hostCtx));
