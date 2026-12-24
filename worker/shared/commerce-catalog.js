@@ -869,7 +869,10 @@ export async function handleCommerceCatalogApi(request, env, url, getSessionFn =
   const method = request.method.toUpperCase();
   const isTenantHost = Boolean(hostCtx && hostCtx.kind === "tenant_host");
 
-  if (pathname.startsWith("/api/tenant/") && !["GET", "HEAD", "OPTIONS"].includes(method) && typeof checkOrigin === "function") {
+  const requiresOriginGuard =
+    (pathname.startsWith("/api/tenant/") && !["GET", "HEAD", "OPTIONS"].includes(method)) ||
+    (pathname === "/api/public/b2b-quotes" && (method === "PATCH" || method === "PUT"));
+  if (requiresOriginGuard && typeof checkOrigin === "function") {
     const originError = checkOrigin(request, url);
     if (originError) return originError;
   }

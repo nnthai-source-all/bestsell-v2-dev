@@ -16,6 +16,15 @@ const MIGRATION_SQLS = JOURNAL.entries.map(({ tag }) =>
   readFileSync(new URL('../drizzle/' + tag + '.sql', import.meta.url), 'utf8')
 );
 
+const EXPECTED_ROUTE_COUNT = 24;
+const EXPECTED_POSITIVE_PER_ROUTE = 2;
+const EXPECTED_REJECT_PER_ROUTE = 8;
+const EXPECTED_TOTAL_CHECKS = 240;
+const EXPECTED_TOTAL_REJECT_PAIRS = 192;
+const EXPECTED_PREV_REJECT_PAIRS = 152;
+const EXPECTED_RECON_REJECT_PAIRS = 24;
+const EXPECTED_PUB_QUOTE_REJECT_PAIRS = 16;
+
 const POSITIVE_CASES = [
   { id: 'a1_origin', label: 'Valid Origin + Sec-Fetch-Site: same-origin', headers: { Origin: MAIN_ORIGIN, 'Sec-Fetch-Site': 'same-origin' } },
   { id: 'a2_referer', label: 'No Origin + valid same-origin Referer', headers: { Referer: MAIN_ORIGIN + '/saas-ui/billing.html' } },
@@ -111,7 +120,19 @@ function createFreshFixture(extraEnv = {}) {
     "INSERT INTO staging_studio_backups (id, store_id, page_key, trigger_type, label, blocks_json, created_at) VALUES ('bk_test_1', 'testshop', 'home', 'manual_backup', 'Initial', ?, ?)"
   ).run(backupBlocks, now);
 
-  // Seed category, product, quote, settings
+  // Seed shophongto with custom product + edited category + settings so auto-seed is skipped
+  // and POST /api/tenant/catalog/reset must visibly wipe custom data & restore preset catalog
+  db.prepare(
+    "INSERT INTO tenant_store_settings (store_id, store_name, updated_at) VALUES ('shophongto', 'Shop Hong To Custom', ?)"
+  ).run(now);
+  db.prepare(
+    "INSERT INTO tenant_categories (id, store_id, name, slug, icon, display_order, is_active, created_at, updated_at) VALUES ('cat-nuoc-hoa', 'shophongto', 'DANH_MUC_DA_CHINH_SUA', 'nuoc-hoa', 'fa-tag', 1, 1, ?, ?)"
+  ).run(now, now);
+  db.prepare(
+    "INSERT INTO tenant_products (id, store_id, category_id, name, slug, price, stock, sku, status, created_at, updated_at) VALUES ('custom_prod_reset_test', 'shophongto', 'cat-nuoc-hoa', 'SP Rieng Truoc Reset', 'sp-rieng', 99000, 2, 'CUSTOM-RST-01', 'active', ?, ?)"
+  ).run(now, now);
+
+  // Seed category, product, quote, settings for testshop
   db.prepare(
     "INSERT INTO tenant_categories (id, store_id, name, slug, icon, display_order, is_active, created_at, updated_at) VALUES ('cat_1', 'testshop', 'Danh muc 1', 'danh-muc-1', 'fa-tag', 1, 1, ?, ?)"
   ).run(now, now);
@@ -137,11 +158,11 @@ function createFreshFixture(extraEnv = {}) {
       return Number(db.prepare('SELECT total_changes() AS n').get().n);
     },
     snapshotAllTables() {
-      const tables = db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        .all()
-        .map(r => r.name);
-      const snap = { __tables__: tables };
+      const schemaObjects = db
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")
+        .all();
+      const tables = schemaObjects.filter(o => o.type === 'table').map(o => o.name);
+      const snap = { __schema__: schemaObjects, __tables__: tables };
       for (const tbl of tables) {
         snap[tbl] = db.prepare(`SELECT * FROM "${tbl}"`).all();
       }
@@ -263,8 +284,12 @@ const TIGHTENED_ROUTES = [
     actor: 'shophongto',
     body: { storeId: 'shophongto' },
     assertBusinessChange(db) {
-      const cnt = db.prepare("SELECT COUNT(*) AS n FROM tenant_products WHERE store_id='shophongto'").get();
-      assert.ok(Number(cnt.n) > 0, 'Expected shophongto preset products after reset');
+      const customProd = db.prepare("SELECT id FROM tenant_products WHERE store_id='shophongto' AND id='custom_prod_reset_test'").get();
+      assert.equal(customProd, undefined, 'Expected custom product to be wiped by reset');
+      const restoredCat = db.prepare("SELECT name FROM tenant_categories WHERE store_id='shophongto' AND id='cat-nuoc-hoa'").get();
+      assert.equal(restoredCat?.name, 'Nước hoa cao cấp', 'Expected edited category to be restored to preset name');
+      const presetProd = db.prepare("SELECT id FROM tenant_products WHERE store_id='shophongto' AND id='PRD-HT-01'").get();
+      assert.equal(presetProd?.id, 'PRD-HT-01', 'Expected preset product PRD-HT-01 to be restored');
     },
   },
   {
@@ -442,7 +467,40 @@ const TIGHTENED_ROUTES = [
       assert.equal(row?.status, 'QUOTED');
     },
   },
+  // --- Public b2b-quotes PATCH/PUT on main host (session-authenticated via catalogAccess) ---
+  {
+    name: 'PATCH /api/public/b2b-quotes',
+    group: 'public_b2b_quotes_write',
+    method: 'PATCH',
+    path: '/api/public/b2b-quotes?storeId=testshop',
+    actor: 'testshop',
+    body: { id: 'quote_1', status: 'CONTACTED' },
+    assertBusinessChange(db) {
+      const row = db.prepare("SELECT status FROM b2b_quote_requests WHERE id='quote_1'").get();
+      assert.equal(row?.status, 'CONTACTED');
+    },
+  },
+  {
+    name: 'PUT /api/public/b2b-quotes',
+    group: 'public_b2b_quotes_write',
+    method: 'PUT',
+    path: '/api/public/b2b-quotes?storeId=testshop',
+    actor: 'testshop',
+    body: { id: 'quote_1', status: 'QUOTED' },
+    assertBusinessChange(db) {
+      const row = db.prepare("SELECT status FROM b2b_quote_requests WHERE id='quote_1'").get();
+      assert.equal(row?.status, 'QUOTED');
+    },
+  },
 ];
+
+// Fixed matrix cardinality & uniqueness assertions (not dynamically self-derived)
+assert.equal(TIGHTENED_ROUTES.length, EXPECTED_ROUTE_COUNT, `Expected exactly ${EXPECTED_ROUTE_COUNT} tightened routes`);
+assert.equal(new Set(TIGHTENED_ROUTES.map(r => r.name)).size, EXPECTED_ROUTE_COUNT, 'Route names must be unique');
+assert.equal(POSITIVE_CASES.length, EXPECTED_POSITIVE_PER_ROUTE, `Expected exactly ${EXPECTED_POSITIVE_PER_ROUTE} positive cases`);
+assert.equal(new Set(POSITIVE_CASES.map(c => c.id)).size, EXPECTED_POSITIVE_PER_ROUTE, 'Positive case IDs must be unique');
+assert.equal(REJECT_CASES.length, EXPECTED_REJECT_PER_ROUTE, `Expected exactly ${EXPECTED_REJECT_PER_ROUTE} reject cases`);
+assert.equal(new Set(REJECT_CASES.map(c => c.id)).size, EXPECTED_REJECT_PER_ROUTE, 'Reject case IDs must be unique');
 
 async function sendReq(workerMod, env, cookie, route, extraHeaders) {
   const headers = { Cookie: cookie, ...extraHeaders };
@@ -459,9 +517,10 @@ async function sendReq(workerMod, env, cookie, route, extraHeaders) {
   return workerMod.fetch(req, env);
 }
 
-async function runSuiteAgainstWorker(workerMod, { collectFailures = false } = {}) {
+async function runSuiteAgainstWorker(workerMod, { baselineMode = false } = {}) {
   const positiveFailures = [];
-  const rejectFailures = [];
+  const baselineWriteConfirmed = [];
+  const baselineUnexpected = [];
 
   for (const route of TIGHTENED_ROUTES) {
     // Positive cases: (a1) valid Origin + same-origin, (a2) no Origin + valid same-origin Referer
@@ -482,13 +541,15 @@ async function runSuiteAgainstWorker(workerMod, { collectFailures = false } = {}
         }
       }
       if (errMsg) {
-        if (collectFailures) positiveFailures.push({ route: route.name, caseId: pc.id, msg: errMsg });
+        if (baselineMode) positiveFailures.push({ route: route.name, caseId: pc.id, msg: errMsg });
         else assert.fail(errMsg);
       }
       fx.db.close();
     }
 
-    // Negative cases: (b)-(i) must return 403 + exact error code + 0 total_changes() + identical full sqlite_master snapshot
+    // Negative cases:
+    // - On current worker: MUST return 403 + exact error code + 0 total_changes() + identical sqlite_master schema & rows
+    // - On baseline 497796b (baselineMode=true): MUST return 2xx AND pass route.assertBusinessChange() (proving real DB write)
     for (const rc of REJECT_CASES) {
       const fx = createFreshFixture();
       const beforeSnap = fx.snapshotAllTables();
@@ -502,25 +563,46 @@ async function runSuiteAgainstWorker(workerMod, { collectFailures = false } = {}
       const deltaChanges = afterChanges - beforeChanges;
       const snapSame = beforeSnap === afterSnap;
       const actualCode = parsed.code || parsed.error || '';
-      const ok = res.status === 403 && actualCode === rc.expectedCode && deltaChanges === 0 && snapSame;
-      if (!ok) {
-        const msg = `[${route.name}] ${rc.id}: expected 403/${rc.expectedCode} + 0 DML/DDL, got status=${res.status}, code=${actualCode}, deltaChanges=${deltaChanges}, snapSame=${snapSame}`;
-        if (collectFailures) {
-          rejectFailures.push({ route: route.name, caseId: rc.id, status: res.status, actualCode, deltaChanges, snapSame, msg });
+
+      if (!baselineMode) {
+        const ok = res.status === 403 && actualCode === rc.expectedCode && deltaChanges === 0 && snapSame;
+        if (!ok) {
+          assert.fail(
+            `[${route.name}] ${rc.id}: expected 403/${rc.expectedCode} + 0 DML/DDL, got status=${res.status}, code=${actualCode}, deltaChanges=${deltaChanges}, snapSame=${snapSame}`
+          );
+        }
+      } else {
+        // Strict tooth check: only count as red-for-right-reason if baseline actually returned 2xx AND performed the business write
+        if (res.status >= 200 && res.status < 300 && deltaChanges > 0) {
+          try {
+            route.assertBusinessChange(fx.db, parsed);
+            baselineWriteConfirmed.push({ route: route.name, group: route.group, caseId: rc.id, status: res.status, deltaChanges });
+          } catch (err) {
+            baselineUnexpected.push({
+              route: route.name,
+              caseId: rc.id,
+              msg: `[${route.name}] ${rc.id}: baseline returned ${res.status} but business-change failed: ${err.message}`,
+            });
+          }
         } else {
-          assert.fail(msg);
+          baselineUnexpected.push({
+            route: route.name,
+            caseId: rc.id,
+            msg: `[${route.name}] ${rc.id}: baseline did not execute write (status=${res.status}, code=${actualCode}, deltaChanges=${deltaChanges})`,
+          });
         }
       }
       fx.db.close();
     }
   }
-  return { positiveFailures, rejectFailures };
+  return { positiveFailures, baselineWriteConfirmed, baselineUnexpected };
 }
 
-// 1. Full matrix on current worker (22 routes x (2 positive + 8 reject) = 220 checks)
+// 1. Full matrix on current worker (24 routes x (2 positive + 8 reject) = 240 checks)
 await runSuiteAgainstWorker(currentWorker);
+assert.equal(TIGHTENED_ROUTES.length * (POSITIVE_CASES.length + REJECT_CASES.length), EXPECTED_TOTAL_CHECKS);
 console.log(
-  `PASS [1]: All ${TIGHTENED_ROUTES.length} tightened routes x (${POSITIVE_CASES.length} positive + ${REJECT_CASES.length} reject) = ${TIGHTENED_ROUTES.length * (POSITIVE_CASES.length + REJECT_CASES.length)} checks passed (exact error codes, verified business writes, 0 total_changes() & full sqlite_master snapshot unchanged on reject).`
+  `PASS [1]: All ${EXPECTED_ROUTE_COUNT} tightened routes x (${EXPECTED_POSITIVE_PER_ROUTE} positive + ${EXPECTED_REJECT_PER_ROUTE} reject) = ${EXPECTED_TOTAL_CHECKS} checks passed (exact error codes, verified business writes, 0 total_changes() & full sqlite_master schema+rows snapshot unchanged on reject).`
 );
 
 // 2. Public B2B quote & Webhook (both unconfigured 503 WEBHOOK_NOT_CONFIGURED and configured 200 without Origin)
@@ -593,32 +675,37 @@ console.log(
   assert.equal(approveRes.status, 200, 'Expected annual starter approve 200: ' + (await approveRes.clone().text()));
 
   const cookie = fx.cookieFor('testshop');
-  const firstOverview = await currentWorker.fetch(new Request(MAIN_ORIGIN + '/api/billing/overview', { method: 'GET', headers: { Cookie: cookie } }), fx.env);
-  assert.equal(firstOverview.status, 200);
-  const firstData = await firstOverview.json();
-  const expectedMonthly = Number(firstData.credits?.planRemaining);
-  assert.ok(expectedMonthly > 0, 'Expected annual starter plan to receive initial monthly credit grant');
+  // Check exact allowance granted immediately after approval (starter = 100/month)
+  const balInit = fx.db.prepare("SELECT plan_credits_remaining, plan_credits_allowance, plan_reset_date FROM tenant_credit_balances WHERE tenant_id='testshop'").get();
+  assert.equal(Number(balInit?.plan_credits_allowance), 100, 'Expected starter monthly allowance = 100 immediately after approve');
+  assert.equal(Number(balInit?.plan_credits_remaining), 100, 'Expected starter initial remaining = 100 immediately after approve');
+  assert.ok(balInit?.plan_reset_date, 'Expected plan_reset_date to be recorded');
+
+  // Simulate partial consumption (100 -> 65) and verify repeated GET overview & status do NOT re-grant or reset balance
+  fx.db.prepare("UPDATE tenant_credit_balances SET plan_credits_remaining = 65 WHERE tenant_id='testshop'").run();
+  const expectedAfterConsume = 65;
 
   for (let i = 0; i < 3; i++) {
     const ovRes = await currentWorker.fetch(new Request(MAIN_ORIGIN + '/api/billing/overview', { method: 'GET', headers: { Cookie: cookie } }), fx.env);
     assert.equal(ovRes.status, 200);
     const ovJson = await ovRes.json();
-    assert.equal(Number(ovJson.credits?.planRemaining), expectedMonthly, `Overview repeat #${i + 1} must not double-grant`);
+    assert.equal(Number(ovJson.credits?.planRemaining), expectedAfterConsume, `Overview repeat #${i + 1} must preserve consumed balance 65`);
 
     const stRes = await currentWorker.fetch(new Request(MAIN_ORIGIN + '/api/billing/invoices/inv_test_1/status', { method: 'GET', headers: { Cookie: cookie } }), fx.env);
     assert.equal(stRes.status, 200);
     const stJson = await stRes.json();
     const stPlan = Number(stJson.credits?.planCreditsRemaining ?? stJson.credits?.planRemaining ?? stJson.credits?.plan_credits_remaining);
-    assert.equal(stPlan, expectedMonthly, `Invoice status repeat #${i + 1} must not double-grant`);
+    assert.equal(stPlan, expectedAfterConsume, `Invoice status repeat #${i + 1} must preserve consumed balance 65`);
     const dbBal = fx.db.prepare("SELECT plan_credits_remaining FROM tenant_credit_balances WHERE tenant_id='testshop'").get();
-    assert.equal(Number(dbBal?.plan_credits_remaining), expectedMonthly, `DB plan_credits_remaining repeat #${i + 1} must not double-grant`);
+    assert.equal(Number(dbBal?.plan_credits_remaining), expectedAfterConsume, `DB plan_credits_remaining repeat #${i + 1} must stay 65`);
   }
   fx.db.close();
-  console.log(`PASS [3]: Repeated GET /api/billing/overview & /status idempotency verified (planRemaining stayed ${expectedMonthly}, no duplicate monthly grant).`);
+  console.log('PASS [3]: Repeated GET /api/billing/overview & /status idempotency verified (initial allowance=100, after consuming 35 stayed 65 across 3+3 GETs).');
 }
 
 // 4. Tooth check against baseline 497796b:
-//    MUST have 0 positive failures AND EXACTLY 22 x 8 = 176 distinct (route, rejectCase) failures!
+//    MUST have 0 positive failures, 0 unexpected outcomes, AND EXACTLY 192/192 distinct (route, rejectCase) pairs
+//    returning 2xx AND performing the verified business DB write!
 {
   const tmpDir = mkdtempSync(join(tmpdir(), 'bestsell-origin-tooth-'));
   try {
@@ -634,35 +721,35 @@ console.log(
       writeFileSync(dest, content, 'utf8');
     }
     const baselineMod = (await import(pathToFileURL(join(tmpDir, 'worker', 'index.js')).href)).default;
-    const { positiveFailures, rejectFailures } = await runSuiteAgainstWorker(baselineMod, { collectFailures: true });
+    const { positiveFailures, baselineWriteConfirmed, baselineUnexpected } = await runSuiteAgainstWorker(baselineMod, { baselineMode: true });
 
     assert.equal(
       positiveFailures.length,
       0,
       `Tooth check failed: expected 0 positive failures on baseline ${BASELINE_COMMIT.slice(0, 7)}, got ${positiveFailures.length}: ${positiveFailures.map(f => f.msg).join(' | ')}`
     );
-
-    const expectedPairs = new Set();
-    for (const r of TIGHTENED_ROUTES) {
-      for (const rc of REJECT_CASES) expectedPairs.add(`${r.name}::${rc.id}`);
-    }
-    const actualPairs = new Set(rejectFailures.map(f => `${f.route}::${f.caseId}`));
     assert.equal(
-      actualPairs.size,
-      expectedPairs.size,
-      `Tooth check failed: expected ${expectedPairs.size} distinct (route, rejectCase) failures on ${BASELINE_COMMIT.slice(0, 7)}, got ${actualPairs.size}`
+      baselineUnexpected.length,
+      0,
+      `Tooth check failed: ${baselineUnexpected.length} reject cases on baseline ${BASELINE_COMMIT.slice(0, 7)} did not execute real 2xx write: ${baselineUnexpected.slice(0, 5).map(f => f.msg).join(' | ')}`
     );
-    for (const pair of expectedPairs) {
-      assert.ok(actualPairs.has(pair), `Tooth check failed: baseline ${BASELINE_COMMIT.slice(0, 7)} unexpectedly passed ${pair}`);
-    }
 
-    const prevCount = rejectFailures.filter(f => !f.route.startsWith('POST /api/platform/reconciliation/')).length;
-    const reconCount = rejectFailures.filter(f => f.route.startsWith('POST /api/platform/reconciliation/')).length;
-    assert.equal(prevCount, 19 * REJECT_CASES.length);
-    assert.equal(reconCount, 3 * REJECT_CASES.length);
+    const confirmedPairs = new Set(baselineWriteConfirmed.map(f => `${f.route}::${f.caseId}`));
+    assert.equal(
+      confirmedPairs.size,
+      EXPECTED_TOTAL_REJECT_PAIRS,
+      `Tooth check failed: expected exactly ${EXPECTED_TOTAL_REJECT_PAIRS} distinct baseline 2xx-write pairs, got ${confirmedPairs.size}`
+    );
+
+    const prevCount = baselineWriteConfirmed.filter(f => f.group !== 'platform_reconciliation' && f.group !== 'public_b2b_quotes_write').length;
+    const reconCount = baselineWriteConfirmed.filter(f => f.group === 'platform_reconciliation').length;
+    const pubQuoteCount = baselineWriteConfirmed.filter(f => f.group === 'public_b2b_quotes_write').length;
+    assert.equal(prevCount, EXPECTED_PREV_REJECT_PAIRS);
+    assert.equal(reconCount, EXPECTED_RECON_REJECT_PAIRS);
+    assert.equal(pubQuoteCount, EXPECTED_PUB_QUOTE_REJECT_PAIRS);
 
     console.log(
-      `PASS [4]: Tooth check on baseline ${BASELINE_COMMIT.slice(0, 7)} STRICTLY verified: 0 positive failures, exact ${actualPairs.size}/${expectedPairs.size} distinct (route, rejectCase) failures (19x${REJECT_CASES.length}=${prevCount} previous + 3x${REJECT_CASES.length}=${reconCount} reconciliation).`
+      `PASS [4]: Tooth check on baseline ${BASELINE_COMMIT.slice(0, 7)} STRICTLY verified: 0 positive failures, exact ${confirmedPairs.size}/${EXPECTED_TOTAL_REJECT_PAIRS} reject pairs returned 2xx + verified DB write (19x8=${prevCount} previous + 3x8=${reconCount} reconciliation + 2x8=${pubQuoteCount} public b2b-quotes PATCH/PUT).`
     );
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
