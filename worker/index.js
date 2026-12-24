@@ -4039,6 +4039,14 @@ async function handlePlatformAdminRoutes(request, env, url) {
   const db = env.DB;
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  if (method === "POST" && (
+    path === "/api/platform/reconciliation/approve" ||
+    path === "/api/platform/reconciliation/manual-match" ||
+    path === "/api/platform/reconciliation/flag-review"
+  )) {
+    const originError = requireSameOrigin(request, url);
+    if (originError) return originError;
+  }
   const ip = requestClientIp(request, env);
   const ua = requestUserAgent(request);
 
@@ -4712,6 +4720,11 @@ async function handleBillingRoutes(request, env, url) {
   const db = env.DB;
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  const isWebhookPath = path === "/api/billing/webhook" || path === "/api/billing/webhook/sepay" || path === "/api/billing/webhook/casso";
+  if (!isWebhookPath && method === "POST") {
+    const originError = requireSameOrigin(request, url);
+    if (originError) return originError;
+  }
   try {
     await ensureBillingInvoicesTable(db);
   } catch (err) {
@@ -4926,8 +4939,6 @@ async function handleBillingRoutes(request, env, url) {
 
   if (path === "/api/billing/invoices/create") {
     if (method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
-    const originError = requireSameOrigin(request, url);
-    if (originError) return originError;
     const body = await request.json().catch(() => ({}));
     const offer = billingOffer(body, env.BILLING_TEST_OFFERS === "true");
     if (!offer) return errorResponse(400, "INVALID_OFFER", "Gói thanh toán chưa được hỗ trợ.");
@@ -4970,8 +4981,6 @@ async function handleBillingRoutes(request, env, url) {
 
   if (path.startsWith("/api/billing/invoices/") && path.endsWith("/report-paid")) {
     if (method !== "POST") return errorResponse(405, "METHOD_NOT_ALLOWED", "Phương thức HTTP không được hỗ trợ.");
-    const originError = requireSameOrigin(request, url);
-    if (originError) return originError;
     const id = path.slice("/api/billing/invoices/".length, -"/report-paid".length);
     const now = new Date().toISOString();
     const res = await db.prepare(
@@ -6598,6 +6607,10 @@ async function handleStudioApi(request, env, url) {
     if (backupMatch && pageLabels.has(backupMatch[1])) {
       const pageKey = backupMatch[1];
       const isRestore = Boolean(backupMatch[2]);
+      if (request.method === "POST") {
+        const csrfErr = requireSameOrigin(request, url);
+        if (csrfErr) return csrfErr;
+      }
       const session = await getAuthenticatedSession(request, env);
       if (!session) return errorResponse(401, "UNAUTHENTICATED", "Vui lòng đăng nhập.");
       const membershipError = requireActiveStoreMembership(session);
@@ -6615,8 +6628,6 @@ async function handleStudioApi(request, env, url) {
 
       // 2. POST /restore: Khôi phục bản sao lưu được chọn
       if (request.method === "POST" && isRestore) {
-        const csrfErr = requireSameOrigin(request, url);
-        if (csrfErr) return csrfErr;
         const body = await request.json().catch(() => ({}));
         const backupId = body.backupId;
         if (!backupId) return errorResponse(400, "MISSING_BACKUP_ID", "Thiếu mã bản sao lưu cần khôi phục.");
@@ -6634,8 +6645,6 @@ async function handleStudioApi(request, env, url) {
 
       // 3. POST: Tạo bản sao lưu mới (khi đổi mẫu, lưu nháp, xuất bản)
       if (request.method === "POST" && !isRestore) {
-        const csrfErr = requireSameOrigin(request, url);
-        if (csrfErr) return csrfErr;
         const body = await request.json().catch(() => ({}));
         let blocks = body.blocks;
         if (!Array.isArray(blocks) || !blocks.length) {
